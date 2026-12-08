@@ -30,10 +30,10 @@ import (
 // customPrefixFilter proves adding a brand-new FilterPlugin works with zero core changes.
 type customPrefixFilter struct{}
 
-func (f *customPrefixFilter) ID() string          { return "custom_name_prefix" }
-func (f *customPrefixFilter) Label() string       { return "文件名前缀" }
-func (f *customPrefixFilter) Group() string       { return "custom" }
-func (f *customPrefixFilter) Order() int          { return 999 }
+func (f *customPrefixFilter) ID() string    { return "custom_name_prefix" }
+func (f *customPrefixFilter) Label() string { return "文件名前缀" }
+func (f *customPrefixFilter) Group() string { return "custom" }
+func (f *customPrefixFilter) Order() int    { return 999 }
 func (f *customPrefixFilter) Stages() []plugin.FilterStage {
 	return []plugin.FilterStage{plugin.StageCandidate}
 }
@@ -104,7 +104,7 @@ func TestEndToEndFilenameContentExtensibleFilterAndAPI(t *testing.T) {
 	filters.RegisterBuiltins(reg, nil)
 	reg.RegisterFilter(&customPrefixFilter{}) // Dynamic extension test
 	reg.RegisterProvider(uniProv)
-	reg.RegisterProvider(fsProv)
+	reg.RegisterProvider(plugin.WithFilters(fsProv, "custom_name_prefix"))
 	reg.RegisterProvider(docProv)
 
 	coord := coordinator.New(reg, mapper, store, 30)
@@ -134,6 +134,10 @@ func TestEndToEndFilenameContentExtensibleFilterAndAPI(t *testing.T) {
 		t.Fatalf("unexpected filename hits: %+v", res.Hits)
 	}
 
+	// Unsupported conditions must be rejected rather than silently ignored.
+	if _, _, err := coord.Compile(plugin.SearchRequest{Provider: "filesystem", Filters: map[string]any{"doc_year": map[string]any{"min": 2024}}}); err == nil {
+		t.Fatal("unsupported condition silently accepted")
+	}
 	// 3. Verify doc_content searches inside .docx Chinese 2-char term AND filters by embedded doc_year=2024.
 	docRes, err := coord.ExecuteSync(context.Background(), plugin.SearchRequest{
 		Provider: "doc_content",

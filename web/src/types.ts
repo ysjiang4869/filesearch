@@ -36,6 +36,7 @@ export interface ProviderCapability {
   health: ProviderHealth
   filter_ids: string[]
   sorts: SortOption[]
+  query: { regex: boolean; case_sensitive: boolean; hint: string }
   option_schema?: FieldSchema[]
 }
 
@@ -100,6 +101,7 @@ export interface SearchHit {
   display_time: string
   display_time_label: string
   sources: string[]
+  source_labels?: Record<string,string>
   score: number
   preview_kind: string
   badges?: Badge[]

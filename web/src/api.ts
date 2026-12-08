@@ -57,6 +57,7 @@ export interface StreamHandlers {
   onStage?: (data: Record<string, unknown>) => void
   onProgress?: (data: Record<string, unknown>) => void
   onHit?: (hit: SearchHit) => void
+  onSnapshot?: (hits: SearchHit[]) => void
   onDone?: (data: Record<string, unknown>) => void
   onError?: (msg: string) => void
 }
@@ -126,6 +127,9 @@ function dispatchSSEBlock(block: string, handlers: StreamHandlers) {
         break
       case 'hit':
         handlers.onHit?.(payload as SearchHit)
+        break
+      case 'snapshot':
+        handlers.onSnapshot?.(payload as SearchHit[])
         break
       case 'done':
         handlers.onDone?.(payload)

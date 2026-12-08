@@ -60,6 +60,13 @@ func (c *Coordinator) Compile(req plugin.SearchRequest) (plugin.SearchProvider, 
 		return nil, nil, fmt.Errorf("无效目录范围: %w", err)
 	}
 
+	support := plugin.QuerySupport(provider)
+	if req.Regex && !support.Regex {
+		return nil, nil, fmt.Errorf("%s 不支持正则搜索", provider.Name())
+	}
+	if req.CaseSensitive && !support.CaseSensitive {
+		return nil, nil, fmt.Errorf("%s 不支持区分大小写", provider.Name())
+	}
 	expr, err := query.Parse(req.Query, req.Regex, req.CaseSensitive)
 	if err != nil {
 		return nil, nil, err
@@ -75,11 +82,10 @@ func (c *Coordinator) Compile(req plugin.SearchRequest) (plugin.SearchProvider, 
 		}
 		fp, exists := c.reg.Filter(filterID)
 		if !exists {
-			// Ignore unknown filters gracefully so old presets never break.
-			continue
+			return nil, nil, fmt.Errorf("未知筛选条件: %s，请更新预设", filterID)
 		}
-		if !registry.FilterAppliesTo(fp, provider.ID()) {
-			continue
+		if !plugin.SupportsFilter(provider, filterID) {
+			return nil, nil, fmt.Errorf("%s 不支持筛选条件 %s，请移除此条件", provider.Name(), fp.Label())
 		}
 		val, err := fp.Parse(rawVal)
 		if err != nil {
@@ -115,24 +121,42 @@ func (c *Coordinator) Compile(req plugin.SearchRequest) (plugin.SearchProvider, 
 	}
 
 	sortBy := req.SortBy
-	if sortBy == "" {
-		if provider.ID() == "qumagie" {
-			sortBy = "time"
-		} else {
-			sortBy = "relevance"
+	sorts := provider.SupportedSorts()
+	if sortBy == "" && len(sorts) > 0 {
+		sortBy = sorts[0].Value
+	}
+	validSort := false
+	for _, s := range sorts {
+		if s.Value == sortBy {
+			validSort = true
 		}
 	}
+	if !validSort {
+		return nil, nil, fmt.Errorf("%s 不支持排序 %s", provider.Name(), sortBy)
+	}
 	sortOrder := req.SortOrder
+	if sortOrder != "" && sortOrder != "asc" && sortOrder != "desc" {
+		return nil, nil, fmt.Errorf("无效排序方向")
+	}
 	if sortOrder == "" {
 		sortOrder = "desc"
 	}
 
+	options := make(map[string]any)
+	for _, sch := range provider.OptionSchema() {
+		if sch.DefaultValue != nil {
+			options[sch.Key] = sch.DefaultValue
+		}
+	}
+	for key, value := range req.Options {
+		options[key] = value
+	}
 	cq := &plugin.CompiledQuery{
 		Request:     req,
 		Roots:       roots,
 		Expr:        expr,
 		Filters:     parsedFilters,
-		Options:     req.Options,
+		Options:     options,
 		SortBy:      sortBy,
 		SortOrder:   sortOrder,
 		Limit:       limit,
@@ -159,6 +183,7 @@ func (c *Coordinator) ExecuteStream(ctx context.Context, req plugin.SearchReques
 	defer cancel()
 
 	enrichers := c.reg.Enrichers()
+	seenPaths := make(map[string]bool)
 	var (
 		emitMu    sync.Mutex
 		totalHits int
@@ -176,8 +201,22 @@ func (c *Coordinator) ExecuteStream(ctx context.Context, req plugin.SearchReques
 				for _, en := range enrichers {
 					en.Enrich(runCtx, &hit)
 				}
-				totalHits++
+				if !seenPaths[hit.RelPath] {
+					totalHits++
+					seenPaths[hit.RelPath] = true
+				}
 				emit(plugin.SearchEvent{Type: "hit", Data: hit})
+			}
+		case "snapshot":
+			if hits, ok := ev.Data.([]plugin.SearchHit); ok {
+				totalHits = len(hits)
+				for i := range hits {
+					hits[i].SMBPath = c.mapper.SMBPath(hits[i].RelPath)
+					for _, en := range enrichers {
+						en.Enrich(runCtx, &hits[i])
+					}
+				}
+				emit(plugin.SearchEvent{Type: "snapshot", Data: hits})
 			}
 		case "stage":
 			if m, ok := ev.Data.(map[string]any); ok {
@@ -236,7 +275,21 @@ func (c *Coordinator) ExecuteSync(ctx context.Context, req plugin.SearchRequest)
 		switch ev.Type {
 		case "hit":
 			if hit, ok := ev.Data.(plugin.SearchHit); ok {
-				res.Hits = append(res.Hits, hit)
+				found := false
+				for i := range res.Hits {
+					if res.Hits[i].RelPath == hit.RelPath {
+						res.Hits[i] = hit
+						found = true
+						break
+					}
+				}
+				if !found {
+					res.Hits = append(res.Hits, hit)
+				}
+			}
+		case "snapshot":
+			if hits, ok := ev.Data.([]plugin.SearchHit); ok {
+				res.Hits = hits
 			}
 		case "done":
 			if m, ok := ev.Data.(map[string]any); ok {

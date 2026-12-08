@@ -55,12 +55,19 @@ const visibleFilters = computed(() => {
   const allowed = new Set(activeProvider.value.filter_ids)
   return caps.value.filters.filter(
     (f) =>
-      allowed.has(f.id) ||
-      f.applicable_providers.includes('*') ||
-      f.applicable_providers.includes(activeProvider.value!.id),
+      allowed.has(f.id),
   )
 })
 
+const unsupportedFilters = computed(() => {
+ const supported = new Set(activeProvider.value?.filter_ids || [])
+ return Object.keys(filterValues.value).filter(id => !supported.has(id))
+})
+function removeUnsupportedFilters() {
+ const next = {...filterValues.value}
+ for (const id of unsupportedFilters.value) delete next[id]
+ filterValues.value = next
+}
 const activeFilterCount = computed(() => Object.keys(filterValues.value).length)
 
 onMounted(async () => {
@@ -92,6 +99,8 @@ function selectProvider(id: string) {
   activeProviderID.value = id
   const p = caps.value?.providers.find((x) => x.id === id)
   if (p) {
+    if (!p.query.regex) regexMode.value = false
+    if (!p.query.case_sensitive) caseSensitive.value = false
     if (p.sorts.length && !p.sorts.some((s) => s.value === sortBy.value)) {
       sortBy.value = p.sorts[0].value
     }
@@ -119,6 +128,7 @@ function buildRequest(): SearchRequest {
 }
 
 async function runSearch() {
+  if (unsupportedFilters.value.length) { errorMsg.value='请先移除当前模式不支持的已选筛选条件'; return }
   if (searching.value) {
     stopSearch()
     return
@@ -151,8 +161,18 @@ async function runSearch() {
           progressText.value = `精查进度 ${proc}/${total}（缓存命中 ${ch}${ocr ? `，本次 OCR ${ocr}` : ''}）`
         },
         onHit(hit) {
-          hits.value.push(hit)
+          const idx = hits.value.findIndex(h => h.rel_path === hit.rel_path)
+          if (idx >= 0) hits.value[idx] = hit
+          else hits.value.push(hit)
+          hits.value.sort((a,b) => {
+            const key = sortBy.value
+            const av = key === 'name' ? a.name : key === 'time' ? a.mtime : key === 'size' ? a.size : a.score
+            const bv = key === 'name' ? b.name : key === 'time' ? b.mtime : key === 'size' ? b.size : b.score
+            const cmp = typeof av === 'string' ? av.localeCompare(String(bv)) : Number(av)-Number(bv)
+            return sortOrder.value === 'asc' ? cmp : -cmp
+          })
         },
+        onSnapshot(finalHits) { hits.value = finalHits },
         onDone(data) {
           const ms = Number(data.elapsed_ms || 0)
           const total = Number(data.total_hits ?? hits.value.length)
@@ -256,7 +276,7 @@ async function clearCache() {
         <span class="brand-logo">🔎</span>
         <div>
           <div class="brand-name">FileSearch</div>
-          <div class="brand-sub">零后台扫盘 · 插件化按需搜索</div>
+          <div class="brand-sub">快速聚合 · 按需深搜 · 插件扩展</div>
         </div>
       </div>
 
@@ -267,7 +287,7 @@ async function clearCache() {
           type="button"
           class="tab-btn"
           :class="{ active: activeProviderID === p.id, disabled: !p.health.available }"
-          :disabled="!p.health.available"
+          :disabled="searching || !p.health.available"
           :title="p.health.available ? p.description : `不可用：${p.health.message}`"
           @click="selectProvider(p.id)"
         >
@@ -296,12 +316,12 @@ async function clearCache() {
             v-model="queryText"
             type="text"
             class="input search-input"
-            placeholder="输入关键词：空格=AND，| = OR，-词=排除，&quot;短语&quot; 精确匹配（可留空纯按条件筛选）"
+            :placeholder="activeProvider?.query.hint || '输入关键词'"
           />
-          <label class="inline-check" title="使用正则表达式匹配">
+          <label v-if="activeProvider?.query.regex" class="inline-check" title="使用正则表达式匹配">
             <input v-model="regexMode" type="checkbox" /> 正则
           </label>
-          <label class="inline-check" title="区分英文大小写">
+          <label v-if="activeProvider?.query.case_sensitive" class="inline-check" title="区分英文大小写">
             <input v-model="caseSensitive" type="checkbox" /> 区分大小写
           </label>
           <button
@@ -313,6 +333,11 @@ async function clearCache() {
           </button>
         </form>
 
+        <div v-if="activeProvider?.health.message" class="hint-text">{{ activeProvider.health.message }}</div>
+        <div v-if="unsupportedFilters.length" class="warn-banner">
+          当前模式不支持已选条件：{{ unsupportedFilters.map(id => caps?.filters.find(f => f.id === id)?.label || id).join('、') }}。
+          <button type="button" class="link-btn" @click="removeUnsupportedFilters">移除不适用条件</button>
+        </div>
         <div class="toolbar-row">
           <div class="toolbar-left">
             <button type="button" class="link-btn" @click="showFilters = !showFilters">

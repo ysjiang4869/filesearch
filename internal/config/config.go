@@ -19,10 +19,10 @@ type RootConfig struct {
 type ExternalExtractorConfig struct {
 	ID         string   `json:"id"`
 	Name       string   `json:"name"`
-	Kind       string   `json:"kind"`       // "script" | "http"
-	Command    string   `json:"command"`    // for kind="script"
-	Args       []string `json:"args"`       // for kind="script"
-	Endpoint   string   `json:"endpoint"`   // for kind="http"
+	Kind       string   `json:"kind"`     // "script" | "http"
+	Command    string   `json:"command"`  // for kind="script"
+	Args       []string `json:"args"`     // for kind="script"
+	Endpoint   string   `json:"endpoint"` // for kind="http"
 	AuthHeader string   `json:"auth_header,omitempty"`
 	Extensions []string `json:"extensions"` // lowercase without dot, e.g. ["ofd", "png"]
 	Priority   int      `json:"priority"`
@@ -32,6 +32,9 @@ type ExternalExtractorConfig struct {
 
 // Config holds runtime configuration for FileSearch.
 type Config struct {
+	Sist2URL           string
+	Sist2IndexesFile   string
+	Sist2Quick         bool
 	ListenAddr         string
 	DataDir            string
 	NASRootDir         string
@@ -91,6 +94,9 @@ var defaultIgnoreNames = []string{
 // Load builds Config from environment variables and optional config files.
 func Load() (*Config, error) {
 	cfg := &Config{
+		Sist2URL:          strings.TrimRight(os.Getenv("FILESEARCH_SIST2_URL"), "/"),
+		Sist2IndexesFile:  envOr("FILESEARCH_SIST2_INDEXES", "/data/config/sist2-indexes.json"),
+		Sist2Quick:        envBool("FILESEARCH_SIST2_QUICK", false),
 		ListenAddr:        envOr("FILESEARCH_ADDR", ":8080"),
 		DataDir:           envOr("FILESEARCH_DATA_DIR", "/data"),
 		NASRootDir:        envOr("FILESEARCH_NAS_ROOT", "/nas"),

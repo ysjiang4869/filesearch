@@ -82,7 +82,7 @@ async function copyText(text: string, tag: string) {
           {{ hit.name }}
         </button>
         <span v-for="s in hit.sources" :key="s" class="badge badge-source">
-          {{ sourceLabel[s] || s }}
+          {{ hit.source_labels?.[s] || sourceLabel[s] || s }}
         </span>
         <span v-for="(b, i) in hit.badges || []" :key="i" class="badge" :class="`badge-${b.type}`">
           {{ b.label }}

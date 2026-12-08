@@ -11,14 +11,15 @@ import (
 
 // ProviderCapability is the serialized capability descriptor returned by /api/capabilities.
 type ProviderCapability struct {
-	ID             string                `json:"id"`
-	Name           string                `json:"name"`
-	Description    string                `json:"description"`
-	Order          int                   `json:"order"`
-	Health         plugin.ProviderHealth `json:"health"`
-	FilterIDs      []string              `json:"filter_ids"`
-	Sorts          []plugin.SortOption   `json:"sorts"`
-	OptionSchema   []plugin.FieldSchema  `json:"option_schema,omitempty"`
+	ID           string                   `json:"id"`
+	Name         string                   `json:"name"`
+	Description  string                   `json:"description"`
+	Order        int                      `json:"order"`
+	Health       plugin.ProviderHealth    `json:"health"`
+	FilterIDs    []string                 `json:"filter_ids"`
+	Sorts        []plugin.SortOption      `json:"sorts"`
+	Query        plugin.QueryCapabilities `json:"query"`
+	OptionSchema []plugin.FieldSchema     `json:"option_schema,omitempty"`
 }
 
 // FilterCapability is the serialized filter descriptor returned by /api/capabilities.
@@ -217,13 +218,6 @@ func (r *Registry) Capabilities(ctx context.Context) Capabilities {
 
 	for _, p := range providers {
 		fids := p.SupportedFilterIDs()
-		if len(fids) == 0 {
-			for _, f := range filters {
-				if FilterAppliesTo(f, p.ID()) {
-					fids = append(fids, f.ID())
-				}
-			}
-		}
 		caps.Providers = append(caps.Providers, ProviderCapability{
 			ID:           p.ID(),
 			Name:         p.Name(),
@@ -233,6 +227,7 @@ func (r *Registry) Capabilities(ctx context.Context) Capabilities {
 			FilterIDs:    fids,
 			Sorts:        p.SupportedSorts(),
 			OptionSchema: p.OptionSchema(),
+			Query:        plugin.QuerySupport(p),
 		})
 	}
 

@@ -58,22 +58,23 @@ type Badge struct {
 
 // SearchHit is the unified result item returned by all SearchProviders.
 type SearchHit struct {
-	ID               string           `json:"id"`
-	RelPath          string           `json:"rel_path"`
-	Name             string           `json:"name"`
-	Dir              string           `json:"dir"`
-	Ext              string           `json:"ext"`
-	Size             int64            `json:"size"`
-	Mtime            int64            `json:"mtime"`
-	DisplayTime      string           `json:"display_time"`
-	DisplayTimeLabel string           `json:"display_time_label"`
-	Sources          []string         `json:"sources"`
-	Score            float64          `json:"score"`
-	PreviewKind      string           `json:"preview_kind"` // "image"|"pdf"|"text"|"video"|"other"
-	Badges           []Badge          `json:"badges,omitempty"`
-	Snippets         []query.Snippet  `json:"snippets,omitempty"`
-	Metadata         map[string]any   `json:"metadata,omitempty"`
-	SMBPath          string           `json:"smb_path,omitempty"`
+	ID               string            `json:"id"`
+	RelPath          string            `json:"rel_path"`
+	Name             string            `json:"name"`
+	Dir              string            `json:"dir"`
+	Ext              string            `json:"ext"`
+	Size             int64             `json:"size"`
+	Mtime            int64             `json:"mtime"`
+	DisplayTime      string            `json:"display_time"`
+	DisplayTimeLabel string            `json:"display_time_label"`
+	SourceLabels     map[string]string `json:"source_labels,omitempty"`
+	Sources          []string          `json:"sources"`
+	Score            float64           `json:"score"`
+	PreviewKind      string            `json:"preview_kind"` // "image"|"pdf"|"text"|"video"|"other"
+	Badges           []Badge           `json:"badges,omitempty"`
+	Snippets         []query.Snippet   `json:"snippets,omitempty"`
+	Metadata         map[string]any    `json:"metadata,omitempty"`
+	SMBPath          string            `json:"smb_path,omitempty"`
 }
 
 // Candidate carries file and optional extracted metadata across filter stages.
@@ -131,16 +132,16 @@ type ParsedFilter struct {
 
 // CompiledQuery is passed to SearchProviders after validation and path normalization.
 type CompiledQuery struct {
-	Request       SearchRequest
-	Roots         []string
-	Expr          *query.Expr
-	Filters       map[string]ParsedFilter
-	Options       map[string]any
-	SortBy        string
-	SortOrder     string
-	Limit         int
-	ExcludeDirs   map[string]bool
-	MaxDepth      int // 0 = unlimited
+	Request     SearchRequest
+	Roots       []string
+	Expr        *query.Expr
+	Filters     map[string]ParsedFilter
+	Options     map[string]any
+	SortBy      string
+	SortOrder   string
+	Limit       int
+	ExcludeDirs map[string]bool
+	MaxDepth    int // 0 = unlimited
 }
 
 // SearchEvent is streamed via SSE or collected by synchronous search.

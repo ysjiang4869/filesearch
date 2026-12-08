@@ -39,7 +39,7 @@ func New(fsProvider *filesystem.Provider, reg *registry.Registry, store *cache.S
 func (p *Provider) ID() string   { return "doc_content" }
 func (p *Provider) Name() string { return "文档正文 / 按需 OCR" }
 func (p *Provider) Description() string {
-	return "两阶段漏斗精准全文检索（md/pdf/docx/xlsx/pptx/doc），中文 1~2 字 100% 召回，可选开启按需 OCR 与懒缓存"
+	return "两阶段漏斗精准全文检索（md/pdf/docx/xlsx/pptx/doc），支持中文短词匹配；现场解析正文，可选按需 OCR，耗时取决于文件范围"
 }
 func (p *Provider) Order() int { return 20 }
 

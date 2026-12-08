@@ -1,6 +1,6 @@
 services:
   filesearch:
-    image: filesearch:1.0.0
+    image: filesearch:1.1.0
     container_name: filesearch
     restart: "no"
     ports:
@@ -13,6 +13,10 @@ services:
       FILESEARCH_SMB_HOST: "192.168.1.100"
       FILESEARCH_CACHE_MAX_MB: "200"
       FILESEARCH_DOC_WORKERS: "2"
+      FILESEARCH_SIST2_URL: "http://sist2:4090"
+      FILESEARCH_SIST2_INDEXES: "/data/config/sist2-indexes.json"
+      # 仅在真实查询延迟验证后启用，不会触发扫描或 OCR
+      FILESEARCH_SIST2_QUICK: "true"
       FILESEARCH_TESSERACT_LANG: "chi_sim+eng"
       FILESEARCH_QUMAGIE_ENABLED: "true"
       FILESEARCH_QUMAGIE_SOCKET: /tmp/mariadb10_mmc.sock
@@ -40,6 +44,31 @@ services:
     mem_limit: 512m
     memswap_limit: 768m
     cpus: 1.5
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
+    labels:
+      com.centurylinklabs.watchtower.enable: "false"
+
+  sist2:
+    # 复用现有提取工具运行环境；官方静态二进制单独校验并只读挂载。
+    image: filesearch:1.1.0
+    container_name: filesearch-sist2
+    restart: "no"
+    entrypoint: ["/tools/sist2"]
+    command: ["web", "--bind", "0.0.0.0:4090", "--search-index", "/index/search.sist2", "/index/demo.sist2"]
+    ports:
+      - "127.0.0.1:18451:4090"
+    volumes:
+      - /share/Public/container/filesearch/sist2-4.2.3:/tools/sist2:ro
+      - /share/Public/container/filesearch/sist2:/index
+      # 接入验证仅有 3 份明确标注的示例文件；业务目录需单独选择后建索引。
+      - /share/Public/container/filesearch/demo:/nas/Public/container/filesearch/demo:ro
+    mem_limit: 256m
+    memswap_limit: 384m
+    cpus: 1.0
     logging:
       driver: json-file
       options:

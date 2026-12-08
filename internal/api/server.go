@@ -24,7 +24,7 @@ import (
 	"filesearch/internal/registry"
 )
 
-const Version = "1.0.0"
+const Version = "1.1.0"
 
 // Server serves REST/SSE APIs and the embedded Vue SPA.
 type Server struct {

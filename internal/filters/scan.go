@@ -16,7 +16,7 @@ func (f *ExcludeDirsFilter) Label() string { return "排除子目录" }
 func (f *ExcludeDirsFilter) Group() string { return "file" }
 func (f *ExcludeDirsFilter) Order() int    { return 50 }
 func (f *ExcludeDirsFilter) Stages() []plugin.FilterStage {
-	return []plugin.FilterStage{plugin.StagePreScan}
+	return []plugin.FilterStage{plugin.StagePreScan, plugin.StageCandidate}
 }
 func (f *ExcludeDirsFilter) ApplicableProviders() []string {
 	return []string{"filesystem", "doc_content", "unified"}
@@ -44,7 +44,13 @@ func (f *ExcludeDirsFilter) Parse(raw any) (any, error) {
 	}
 	return set, nil
 }
-func (f *ExcludeDirsFilter) Match(_ context.Context, _ *plugin.Candidate, _ any) (bool, error) {
+func (f *ExcludeDirsFilter) Match(_ context.Context, item *plugin.Candidate, parsed any) (bool, error) {
+	excluded, _ := parsed.(map[string]bool)
+	for _, name := range strings.Split(strings.Trim(item.Dir, "/"), "/") {
+		if excluded[strings.ToLower(name)] {
+			return false, nil
+		}
+	}
 	return true, nil
 }
 
@@ -56,7 +62,7 @@ func (f *MaxDepthFilter) Label() string { return "最大目录深度" }
 func (f *MaxDepthFilter) Group() string { return "file" }
 func (f *MaxDepthFilter) Order() int    { return 55 }
 func (f *MaxDepthFilter) Stages() []plugin.FilterStage {
-	return []plugin.FilterStage{plugin.StagePreScan}
+	return []plugin.FilterStage{plugin.StagePreScan, plugin.StageCandidate}
 }
 func (f *MaxDepthFilter) ApplicableProviders() []string {
 	return []string{"filesystem", "doc_content"}

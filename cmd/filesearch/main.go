@@ -17,9 +17,11 @@ import (
 	"filesearch/internal/extractors"
 	"filesearch/internal/filters"
 	"filesearch/internal/pathmap"
+	"filesearch/internal/plugin"
 	"filesearch/internal/providers/doccontent"
 	"filesearch/internal/providers/filesystem"
 	"filesearch/internal/providers/qumagie"
+	"filesearch/internal/providers/sist2"
 	"filesearch/internal/providers/unified"
 	"filesearch/internal/registry"
 	"filesearch/internal/webembed"
@@ -46,7 +48,12 @@ func main() {
 	qmProv := qumagie.New(cfg, mapper)
 	defer qmProv.Close()
 	docProv := doccontent.New(fsProv, reg, store, cfg.DocWorkers)
-	uniProv := unified.New(fsProv, qmProv)
+	sistProv := sist2.New(cfg.Sist2URL, cfg.Sist2IndexesFile, mapper)
+	quickSources := []plugin.SearchProvider{fsProv, qmProv}
+	if cfg.Sist2Quick {
+		quickSources = append(quickSources, sistProv)
+	}
+	uniProv := unified.New(quickSources...)
 
 	// Register extensible plugins (adding new ones only requires registering here).
 	extractors.RegisterBuiltins(reg, cfg)
@@ -55,6 +62,7 @@ func main() {
 	reg.RegisterProvider(fsProv)
 	reg.RegisterProvider(docProv)
 	reg.RegisterProvider(qmProv)
+	reg.RegisterProvider(sistProv)
 
 	coord := coordinator.New(reg, mapper, store, cfg.DefaultTimeoutSec)
 	srv := api.New(cfg, mapper, reg, fsProv, coord, store, webembed.Dist())

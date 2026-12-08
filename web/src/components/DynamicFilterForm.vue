@@ -4,6 +4,7 @@ import { api } from '../api'
 import type { FieldSchema, FilterCapability, OptionItem } from '../types'
 
 const props = defineProps<{
+  flat?: boolean
   filters: FilterCapability[]
   providerOptions: FieldSchema[]
   filterValues: Record<string, unknown>
@@ -188,41 +189,18 @@ const groupedFilters = computed(() => {
 
 <template>
   <div class="filter-panel">
-    <!-- Provider-specific runtime options (e.g. enable_ocr, match_path) -->
     <div v-if="providerOptions.length" class="filter-group">
       <div class="group-title">模式选项</div>
-      <div class="filter-grid">
-        <div v-for="opt in providerOptions" :key="opt.key" class="filter-item">
-          <template v-if="opt.widget === 'toggle'">
-            <label class="toggle-row">
-              <input
-                type="checkbox"
-                :checked="Boolean(optionValues[opt.key] ?? opt.default_value)"
-                @change="setOption(opt.key, ($event.target as HTMLInputElement).checked)"
-              />
-              <span>{{ opt.label }}</span>
-            </label>
-            <div v-if="opt.description" class="field-desc">{{ opt.description }}</div>
-          </template>
-          <template v-else-if="opt.widget === 'number'">
-            <label class="field-label">{{ opt.label }}</label>
-            <input
-              type="number"
-              class="input input-sm"
-              :min="opt.min"
-              :max="opt.max"
-              :value="optionValues[opt.key] ?? opt.default_value ?? ''"
-              @input="setOption(opt.key, Number(($event.target as HTMLInputElement).value))"
-            />
-            <div v-if="opt.description" class="field-desc">{{ opt.description }}</div>
-          </template>
-        </div>
-      </div>
+      <DynamicFilterForm
+        :filters="providerOptions.map(o => ({ id:o.key,label:o.label,group:'custom',order:0,stages:[],applicable_providers:[],schema:o,has_dynamic_options:false }))"
+        :flat="true" :provider-options="[]" :filter-values="optionValues" :option-values="{}"
+        @update:filter-values="$emit('update:optionValues', $event)"
+      />
     </div>
 
     <!-- Schema-driven dynamic FilterPlugins -->
     <div v-for="grp in groupedFilters" :key="grp.id" class="filter-group">
-      <div class="group-title">{{ grp.label }}</div>
+      <div v-if="!flat" class="group-title">{{ grp.label }}</div>
       <div class="filter-grid">
         <div v-for="f in grp.items" :key="f.id" class="filter-item" :class="{ 'filter-item-wide': f.schema.widget === 'multi_select' || f.schema.widget === 'multi_select_mode' }">
           <div class="field-head">
