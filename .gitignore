@@ -1,0 +1,6 @@
+web/node_modules/
+internal/webembed/dist/assets/
+/filesearch
+*.db
+*.db-shm
+*.db-wal

@@ -1,0 +1,150 @@
+export interface OptionItem {
+  value: string | number
+  label: string
+  count?: number
+  group?: string
+}
+
+export interface FieldSchema {
+  key: string
+  label: string
+  description?: string
+  widget: string
+  placeholder?: string
+  default_value?: unknown
+  options?: OptionItem[]
+  modes?: OptionItem[]
+  min?: number
+  max?: number
+}
+
+export interface SortOption {
+  value: string
+  label: string
+}
+
+export interface ProviderHealth {
+  available: boolean
+  message?: string
+}
+
+export interface ProviderCapability {
+  id: string
+  name: string
+  description: string
+  order: number
+  health: ProviderHealth
+  filter_ids: string[]
+  sorts: SortOption[]
+  option_schema?: FieldSchema[]
+}
+
+export interface FilterCapability {
+  id: string
+  label: string
+  group: string
+  order: number
+  stages: string[]
+  applicable_providers: string[]
+  schema: FieldSchema
+  has_dynamic_options: boolean
+}
+
+export interface ExtractorCapability {
+  id: string
+  name: string
+  priority: number
+  needs_ocr: boolean
+  extensions: string[]
+  available: boolean
+}
+
+export interface Capabilities {
+  providers: ProviderCapability[]
+  filters: FilterCapability[]
+  extractors: ExtractorCapability[]
+}
+
+export interface RootInfo {
+  name: string
+  label: string
+  logical_path: string
+}
+
+export interface TreeNode {
+  name: string
+  logical_path: string
+  has_children: boolean
+}
+
+export interface Badge {
+  type: string
+  label: string
+}
+
+export interface Snippet {
+  source: string
+  location?: string
+  text: string
+  highlights?: [number, number][]
+}
+
+export interface SearchHit {
+  id: string
+  rel_path: string
+  name: string
+  dir: string
+  ext: string
+  size: number
+  mtime: number
+  display_time: string
+  display_time_label: string
+  sources: string[]
+  score: number
+  preview_kind: string
+  badges?: Badge[]
+  snippets?: Snippet[]
+  metadata?: Record<string, unknown>
+  smb_path?: string
+}
+
+export interface SearchRequest {
+  provider: string
+  roots: string[]
+  query: string
+  regex: boolean
+  case_sensitive: boolean
+  filters: Record<string, unknown>
+  options: Record<string, unknown>
+  sort_by: string
+  sort_order: 'asc' | 'desc'
+  limit: number
+}
+
+export interface Preset {
+  id: string
+  name: string
+  description: string
+  query: SearchRequest
+  created_at: number
+  updated_at: number
+}
+
+export interface HistoryItem {
+  id: number
+  provider_id: string
+  query_text: string
+  query: SearchRequest
+  result_count: number
+  elapsed_ms: number
+  created_at: number
+}
+
+export interface CacheStats {
+  doc_entries: number
+  ocr_entries: number
+  total_bytes: number
+  max_bytes: number
+  preset_count: number
+  history_count: number
+}

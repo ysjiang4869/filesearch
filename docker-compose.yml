@@ -1,0 +1,49 @@
+services:
+  filesearch:
+    image: filesearch:1.0.0
+    container_name: filesearch
+    restart: "no"
+    ports:
+      - "192.168.1.100:18450:8080"
+    environment:
+      TZ: Asia/Shanghai
+      FILESEARCH_ADDR: ":8080"
+      FILESEARCH_DATA_DIR: /data
+      FILESEARCH_NAS_ROOT: /nas
+      FILESEARCH_SMB_HOST: "192.168.1.100"
+      FILESEARCH_CACHE_MAX_MB: "200"
+      FILESEARCH_DOC_WORKERS: "2"
+      FILESEARCH_TESSERACT_LANG: "chi_sim+eng"
+      FILESEARCH_QUMAGIE_ENABLED: "true"
+      FILESEARCH_QUMAGIE_SOCKET: /tmp/mariadb10_mmc.sock
+      # 可选：接入独立 RapidOCR HTTP 服务提升扫描件中文识别率
+      # FILESEARCH_RAPIDOCR_URL: "http://192.168.1.100:18460/ocr"
+      # 可选：如需公网暴露可开启 Token 鉴权（局域网留空免登）
+      # FILESEARCH_AUTH_TOKEN: ""
+    volumes:
+      # 持久化懒缓存（SQLite WAL）、预设、历史与外部插件目录
+      - /share/Public/container/filesearch/data:/data
+      # QuMagie / Multimedia Console MariaDB 10 本地只读 socket
+      - /tmp/mariadb10_mmc.sock:/tmp/mariadb10_mmc.sock:ro
+      # 全部 11 个业务共享目录（严格只读挂载，与 /share 实机软链一一对应）
+      - /share/Documents:/nas/Documents:ro
+      - /share/homes:/nas/homes:ro
+      - /share/Photos:/nas/Photos:ro
+      - /share/Library:/nas/Library:ro
+      - /share/Family:/nas/Family:ro
+      - /share/PC:/nas/PC:ro
+      - /share/Public:/nas/Public:ro
+      - /share/Multimedia:/nas/Multimedia:ro
+      - /share/Media:/nas/Media:ro
+      - /share/Backup:/nas/Backup:ro
+      - /share/Download:/nas/Download:ro
+    mem_limit: 512m
+    memswap_limit: 768m
+    cpus: 1.5
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
+    labels:
+      com.centurylinklabs.watchtower.enable: "false"
