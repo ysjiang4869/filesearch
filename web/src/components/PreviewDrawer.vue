@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { api, formatBytes } from '../api'
 import type { SearchHit } from '../types'
 
@@ -9,12 +9,19 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   close: []
+  toast: [msg: string]
 }>()
 
 const loading = ref(false)
 const textContent = ref('')
 const textTruncated = ref(false)
 const loadErr = ref('')
+
+const extBadge = computed(() => {
+  if (!props.hit) return ''
+  const e = (props.hit.ext || props.hit.name.split('.').pop() || 'FILE').replace(/^\./, '')
+  return e.slice(0, 4).toUpperCase()
+})
 
 watch(
   () => props.hit?.rel_path,
@@ -38,23 +45,30 @@ watch(
   },
   { immediate: true },
 )
+
+async function copyText(text: string, label: string) {
+  try {
+    await navigator.clipboard.writeText(text)
+    emit('toast', `已复制${label}`)
+  } catch {
+    emit('toast', '复制失败（浏览器限制剪贴板）')
+  }
+}
 </script>
 
 <template>
-  <div v-if="hit" class="drawer-mask" @click.self="emit('close')">
-    <aside class="drawer">
-      <header class="drawer-head">
-        <div>
-          <h3 class="drawer-title">{{ hit.name }}</h3>
-          <div class="drawer-sub">{{ hit.rel_path }} · {{ formatBytes(hit.size) }}</div>
-        </div>
-        <div class="drawer-head-actions">
-          <a :href="api.downloadURL(hit.rel_path)" class="btn btn-primary btn-sm">下载原文件</a>
-          <button type="button" class="btn btn-secondary btn-sm" @click="emit('close')">关闭</button>
-        </div>
-      </header>
+  <template v-if="hit">
+    <div class="scrim" @click="emit('close')"></div>
+    <aside class="drawer" role="dialog" aria-label="文件预览">
+      <div class="d-head">
+        <div class="ext" :class="`kind-${hit.preview_kind}`">{{ extBadge }}</div>
+        <h2 :title="hit.name">{{ hit.name }}</h2>
+        <button type="button" class="icon-btn" aria-label="关闭" @click="emit('close')">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12" /></svg>
+        </button>
+      </div>
 
-      <div class="drawer-body">
+      <div class="d-body">
         <img
           v-if="hit.preview_kind === 'image'"
           :src="api.previewURL(hit.rel_path)"
@@ -76,37 +90,65 @@ watch(
           class="preview-video"
         />
 
-        <div v-else-if="hit.preview_kind === 'text' || hit.preview_kind === 'markdown'" class="preview-text-wrap">
-          <div v-if="loading" class="hint-text">加载文本中...</div>
+        <div v-else-if="hit.preview_kind === 'text' || hit.preview_kind === 'markdown'">
+          <div v-if="loading" class="hint-text">加载文本中…</div>
           <div v-else-if="loadErr" class="err-text">{{ loadErr }}</div>
           <template v-else>
-            <div v-if="textTruncated" class="warn-banner">文件较大，仅预览前 512 KB 内容，请下载查看完整文件。</div>
+            <div v-if="textTruncated" class="warn-banner mb-2">文件较大，仅预览前 512 KB 内容，请下载查看完整文件。</div>
             <pre class="preview-pre">{{ textContent }}</pre>
           </template>
         </div>
 
-        <div v-else class="preview-unsupported">
-          <p>浏览器暂不支持直接渲染 <code>.{{ hit.ext }}</code> 原图/格式（如 HEIC / RAW / Office）。</p>
-          <p v-if="hit.smb_path">SMB 路径：<code>{{ hit.smb_path }}</code></p>
+        <div v-else class="thumb-placeholder">
+          <strong>{{ extBadge }} 暂不支持浏览器直出预览</strong>
+          <span>可通过下方按钮下载原文件或复制 SMB 路径打开</span>
         </div>
 
-        <div v-if="hit.metadata?.ocr_text" class="ocr-box">
-          <div class="group-title">QuMagie OCR 识别文字</div>
-          <pre class="preview-pre ocr-pre">{{ hit.metadata.ocr_text }}</pre>
-        </div>
-
-        <div v-if="hit.metadata && Object.keys(hit.metadata).length" class="meta-box">
-          <div class="group-title">扩展元数据</div>
-          <dl class="meta-grid">
+        <dl class="meta-dl">
+          <dt>路径</dt>
+          <dd class="mono">{{ hit.rel_path }}</dd>
+          <dt>大小</dt>
+          <dd>{{ formatBytes(hit.size) }}</dd>
+          <dt>{{ hit.display_time_label || '时间' }}</dt>
+          <dd>{{ hit.display_time || '—' }}</dd>
+          <dt>命中来源</dt>
+          <dd>{{ hit.sources.map((s) => hit.source_labels?.[s] || s).join('、') }}</dd>
+          <template v-if="hit.metadata">
             <template v-for="(val, k) in hit.metadata" :key="k">
               <template v-if="k !== 'ocr_text'">
                 <dt>{{ k }}</dt>
                 <dd>{{ val }}</dd>
               </template>
             </template>
-          </dl>
+          </template>
+        </dl>
+
+        <div v-if="hit.metadata?.ocr_text" class="mt-3">
+          <div class="group-title">OCR 识别文字</div>
+          <pre class="preview-pre">{{ hit.metadata.ocr_text }}</pre>
         </div>
       </div>
+
+      <div class="d-foot">
+        <a :href="api.downloadURL(hit.rel_path)" class="btn primary">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M12 4v12m-5-5 5 5 5-5M5 20h14" /></svg>
+          下载
+        </a>
+        <button type="button" class="btn" @click="copyText(hit.rel_path, '路径')">
+          <svg class="ic" viewBox="0 0 24 24">
+            <rect x="9" y="9" width="11" height="11" rx="2" />
+            <path d="M5 15V5a2 2 0 0 1 2-2h10" />
+          </svg>
+          复制路径
+        </button>
+        <button v-if="hit.smb_path" type="button" class="btn" @click="copyText(hit.smb_path!, ' SMB 链接')">
+          <svg class="ic" viewBox="0 0 24 24">
+            <path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1" />
+            <path d="M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1" />
+          </svg>
+          SMB 链接
+        </button>
+      </div>
     </aside>
-  </div>
+  </template>
 </template>

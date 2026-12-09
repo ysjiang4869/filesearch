@@ -22,6 +22,12 @@ const optionErrors = reactive<Record<string, string>>({})
 const tagDrafts = reactive<Record<string, string>>({})
 const selectSearch = reactive<Record<string, string>>({})
 
+const sizePresets: { label: string; min: number | null; max: number | null }[] = [
+  { label: '< 1 MB', min: null, max: 1 },
+  { label: '1–100 MB', min: 1, max: 100 },
+  { label: '> 1 GB', min: 1024, max: null },
+]
+
 // Auto-fetch dynamic options when visible filters change.
 watch(
   () => props.filters.map((f) => f.id).join(','),
@@ -85,16 +91,33 @@ function isChipActive(key: string, val: string | number): boolean {
   return Array.isArray(cur) && cur.includes(val)
 }
 
-function addTag(key: string) {
+function commitTagDraft(key: string) {
   const raw = (tagDrafts[key] || '').trim()
   if (!raw) return
-  const parts = raw.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean)
+  const parts = raw
+    .split(/[,，\s]+/)
+    .map((s) => (key === 'extensions' ? s.trim().replace(/^\./, '') : s.trim()))
+    .filter(Boolean)
   const cur = Array.isArray(props.filterValues[key]) ? [...(props.filterValues[key] as string[])] : []
   for (const p of parts) {
     if (!cur.includes(p)) cur.push(p)
   }
   tagDrafts[key] = ''
   setFilter(key, cur)
+}
+
+function onTagKeydown(e: KeyboardEvent, key: string) {
+  if (e.isComposing || e.keyCode === 229) return
+  if ((e.key === 'Enter' || e.key === ',' || e.key === '，') && (tagDrafts[key] || '').trim()) {
+    e.preventDefault()
+    commitTagDraft(key)
+  } else if (e.key === 'Backspace' && !(tagDrafts[key] || '')) {
+    const cur = Array.isArray(props.filterValues[key]) ? [...(props.filterValues[key] as string[])] : []
+    if (cur.length) {
+      cur.pop()
+      setFilter(key, cur)
+    }
+  }
 }
 
 function removeTag(key: string, val: string) {
@@ -147,6 +170,21 @@ function updateRangeField(key: string, field: string, rawVal: string, multiplier
   setFilter(key, cur)
 }
 
+function applySizePreset(key: string, minMB: number | null, maxMB: number | null) {
+  const next: Record<string, number> = {}
+  if (minMB !== null) next.min = Math.round(minMB * 1024 * 1024)
+  if (maxMB !== null) next.max = Math.round(maxMB * 1024 * 1024)
+  setFilter(key, next)
+}
+
+function isSizePresetActive(key: string, minMB: number | null, maxMB: number | null): boolean {
+  const cur = props.filterValues[key] as Record<string, number> | undefined
+  if (!cur) return false
+  const curMin = cur.min ? Math.round((cur.min / (1024 * 1024)) * 100) / 100 : null
+  const curMax = cur.max ? Math.round((cur.max / (1024 * 1024)) * 100) / 100 : null
+  return curMin === minMB && curMax === maxMB
+}
+
 function getSizeMB(key: string, field: 'min' | 'max'): string {
   const cur = props.filterValues[key] as Record<string, number> | undefined
   const v = cur?.[field]
@@ -154,262 +192,319 @@ function getSizeMB(key: string, field: 'min' | 'max'): string {
   return String(Math.round((v / (1024 * 1024)) * 100) / 100)
 }
 
-const groupedFilters = computed(() => {
-  const groups: { id: string; label: string; items: FilterCapability[] }[] = []
-  const labels: Record<string, string> = {
-    media: '媒体与 AI 条件',
-    content: '文档正文条件',
-    file: '文件属性条件',
-    custom: '扩展条件',
-  }
+function stepDepth(key: string, delta: number, max = 20) {
+  const cur = Number(props.filterValues[key] || 0)
+  const next = Math.max(0, Math.min(max, cur + delta))
+  setFilter(key, next > 0 ? next : undefined)
+}
+
+const orderedFilters = computed(() => {
   const order = ['media', 'content', 'file', 'custom']
-  for (const g of order) {
-    const items = props.filters.filter((f) => f.group === g)
-    if (items.length) groups.push({ id: g, label: labels[g] || g, items })
-  }
-  // Catch any custom group names introduced by future plugins.
-  for (const f of props.filters) {
-    if (!order.includes(f.group)) {
-      let existing = groups.find((x) => x.id === f.group)
-      if (!existing) {
-        existing = { id: f.group, label: f.group, items: [] }
-        groups.push(existing)
-      }
-      existing.items.push(f)
-    }
-  }
-  return groups
+  return [...props.filters].sort((a, b) => {
+    const ga = order.indexOf(a.group)
+    const gb = order.indexOf(b.group)
+    if (ga !== gb) return (ga === -1 ? 99 : ga) - (gb === -1 ? 99 : gb)
+    return a.order - b.order
+  })
 })
 </script>
 
 <template>
-  <div class="filter-panel">
-    <div v-if="providerOptions.length" class="filter-group">
-      <div class="group-title">模式选项</div>
-      <DynamicFilterForm
-        :filters="providerOptions.map(o => ({ id:o.key,label:o.label,group:'custom',order:0,stages:[],applicable_providers:[],schema:o,has_dynamic_options:false }))"
-        :flat="true" :provider-options="[]" :filter-values="optionValues" :option-values="{}"
-        @update:filter-values="$emit('update:optionValues', $event)"
-      />
-    </div>
+  <div class="panel-grid">
+    <!-- Provider-specific options rendered seamlessly using the same grid cells -->
+    <template v-if="providerOptions.length">
+      <div
+        v-for="opt in providerOptions"
+        :key="`opt-${opt.key}`"
+        class="grp"
+        :class="{ wide: providerOptions.length === 1 && !orderedFilters.length }"
+      >
+        <h3>{{ opt.label }}</h3>
+        <p v-if="opt.description">{{ opt.description }}</p>
 
-    <!-- Schema-driven dynamic FilterPlugins -->
-    <div v-for="grp in groupedFilters" :key="grp.id" class="filter-group">
-      <div v-if="!flat" class="group-title">{{ grp.label }}</div>
-      <div class="filter-grid">
-        <div v-for="f in grp.items" :key="f.id" class="filter-item" :class="{ 'filter-item-wide': f.schema.widget === 'multi_select' || f.schema.widget === 'multi_select_mode' }">
-          <div class="field-head">
-            <label class="field-label">{{ f.label }}</label>
-            <span v-if="f.schema.description" class="field-desc-inline">{{ f.schema.description }}</span>
-          </div>
-
-          <!-- chips -->
-          <div v-if="f.schema.widget === 'chips'" class="chip-list">
-            <button
-              v-for="opt in getOptions(f)"
-              :key="String(opt.value)"
-              type="button"
-              class="chip"
-              :class="{ 'chip-active': isChipActive(f.id, opt.value) }"
-              @click="toggleChip(f.id, opt.value)"
-            >
-              {{ opt.label }}
-            </button>
-          </div>
-
-          <!-- tags -->
-          <div v-else-if="f.schema.widget === 'tags'" class="tag-widget">
-            <div class="tag-input-row">
-              <input
-                v-model="tagDrafts[f.id]"
-                type="text"
-                class="input input-sm"
-                :placeholder="f.schema.placeholder || '输入后回车添加'"
-                @keydown.enter.prevent="addTag(f.id)"
-              />
-              <button type="button" class="btn btn-secondary btn-sm" @click="addTag(f.id)">添加</button>
-            </div>
-            <div v-if="Array.isArray(filterValues[f.id]) && (filterValues[f.id] as string[]).length" class="chip-list mt-1">
-              <span v-for="t in (filterValues[f.id] as string[])" :key="t" class="chip chip-active">
-                {{ t }}
-                <button type="button" class="chip-x" @click="removeTag(f.id, t)">×</button>
-              </span>
-            </div>
-          </div>
-
-          <!-- date_range -->
-          <div v-else-if="f.schema.widget === 'date_range'" class="range-row">
-            <input
-              type="date"
-              class="input input-sm"
-              :value="(filterValues[f.id] as Record<string, string>)?.from || ''"
-              @input="updateRangeField(f.id, 'from', ($event.target as HTMLInputElement).value)"
-            />
-            <span class="range-sep">至</span>
-            <input
-              type="date"
-              class="input input-sm"
-              :value="(filterValues[f.id] as Record<string, string>)?.to || ''"
-              @input="updateRangeField(f.id, 'to', ($event.target as HTMLInputElement).value)"
-            />
-          </div>
-
-          <!-- size_range (MB) -->
-          <div v-else-if="f.schema.widget === 'size_range'" class="range-row">
-            <input
-              type="number"
-              min="0"
-              step="0.1"
-              class="input input-sm"
-              placeholder="最小 (MB)"
-              :value="getSizeMB(f.id, 'min')"
-              @input="updateRangeField(f.id, 'min', ($event.target as HTMLInputElement).value, 1024 * 1024)"
-            />
-            <span class="range-sep">~</span>
-            <input
-              type="number"
-              min="0"
-              step="0.1"
-              class="input input-sm"
-              placeholder="最大 (MB)"
-              :value="getSizeMB(f.id, 'max')"
-              @input="updateRangeField(f.id, 'max', ($event.target as HTMLInputElement).value, 1024 * 1024)"
-            />
-          </div>
-
-          <!-- number_range -->
-          <div v-else-if="f.schema.widget === 'number_range'" class="range-row">
-            <input
-              type="number"
-              class="input input-sm"
-              :min="f.schema.min"
-              :max="f.schema.max"
-              placeholder="起始"
-              :value="(filterValues[f.id] as Record<string, unknown>)?.min ?? ''"
-              @input="updateRangeField(f.id, 'min', ($event.target as HTMLInputElement).value)"
-            />
-            <span class="range-sep">~</span>
-            <input
-              type="number"
-              class="input input-sm"
-              :min="f.schema.min"
-              :max="f.schema.max"
-              placeholder="结束"
-              :value="(filterValues[f.id] as Record<string, unknown>)?.max ?? ''"
-              @input="updateRangeField(f.id, 'max', ($event.target as HTMLInputElement).value)"
-            />
-          </div>
-
-          <!-- number -->
+        <label v-if="opt.widget === 'toggle'" class="toggle-row">
           <input
-            v-else-if="f.schema.widget === 'number'"
-            type="number"
-            class="input input-sm"
-            :min="f.schema.min"
-            :max="f.schema.max"
-            :placeholder="f.schema.placeholder"
-            :value="filterValues[f.id] ?? ''"
-            @input="setFilter(f.id, ($event.target as HTMLInputElement).value ? Number(($event.target as HTMLInputElement).value) : undefined)"
+            type="checkbox"
+            :checked="Boolean(optionValues[opt.key])"
+            @change="emit('update:optionValues', { ...optionValues, [opt.key]: ($event.target as HTMLInputElement).checked })"
           />
+          <span>{{ opt.label }}</span>
+        </label>
 
-          <!-- toggle -->
-          <label v-else-if="f.schema.widget === 'toggle'" class="toggle-row">
-            <input
-              type="checkbox"
-              :checked="Boolean(filterValues[f.id])"
-              @change="setFilter(f.id, props.flat ? ($event.target as HTMLInputElement).checked : (($event.target as HTMLInputElement).checked || undefined))"
-            />
-            <span>{{ f.label }}</span>
-          </label>
+        <select
+          v-else-if="opt.widget === 'select'"
+          class="field full"
+          :value="optionValues[opt.key] ?? ''"
+          @change="emit('update:optionValues', { ...optionValues, [opt.key]: ($event.target as HTMLSelectElement).value })"
+        >
+          <option value="">{{ opt.placeholder || '全部' }}</option>
+          <option v-for="item in opt.options || []" :key="String(item.value)" :value="item.value">
+            {{ item.label }}
+          </option>
+        </select>
 
-          <!-- select -->
-          <select
-            v-else-if="f.schema.widget === 'select'"
-            class="input input-sm"
-            :value="filterValues[f.id] ?? ''"
-            @change="setFilter(f.id, ($event.target as HTMLSelectElement).value || undefined)"
+        <input
+          v-else-if="opt.widget === 'number'"
+          type="number"
+          class="field num"
+          :min="opt.min"
+          :max="opt.max"
+          :value="optionValues[opt.key] ?? opt.default_value ?? ''"
+          @input="emit('update:optionValues', { ...optionValues, [opt.key]: ($event.target as HTMLInputElement).value ? Number(($event.target as HTMLInputElement).value) : undefined })"
+        />
+
+        <input
+          v-else
+          type="text"
+          class="field full"
+          :placeholder="opt.placeholder"
+          :value="optionValues[opt.key] ?? ''"
+          @input="emit('update:optionValues', { ...optionValues, [opt.key]: ($event.target as HTMLInputElement).value })"
+        />
+      </div>
+    </template>
+
+    <!-- Schema-driven FilterPlugins -->
+    <div
+      v-for="f in orderedFilters"
+      :key="f.id"
+      class="grp"
+      :class="{ wide: f.schema.widget === 'multi_select' || f.schema.widget === 'multi_select_mode' }"
+    >
+      <h3>{{ f.label }}</h3>
+      <p v-if="f.schema.description">{{ f.schema.description }}</p>
+
+      <!-- chips -->
+      <div v-if="f.schema.widget === 'chips'" class="row">
+        <button
+          v-for="opt in getOptions(f)"
+          :key="String(opt.value)"
+          type="button"
+          class="chip"
+          :class="{ on: isChipActive(f.id, opt.value) }"
+          :aria-pressed="isChipActive(f.id, opt.value)"
+          @click="toggleChip(f.id, opt.value)"
+        >
+          {{ opt.label }}
+        </button>
+      </div>
+
+      <!-- inline tag-in box -->
+      <div v-else-if="f.schema.widget === 'tags'" class="tag-in">
+        <span
+          v-for="t in (Array.isArray(filterValues[f.id]) ? (filterValues[f.id] as string[]) : [])"
+          :key="t"
+          class="chip on"
+        >
+          {{ t }}
+          <button type="button" class="x" :aria-label="`移除 ${t}`" @click.stop="removeTag(f.id, t)">×</button>
+        </span>
+        <input
+          v-model="tagDrafts[f.id]"
+          type="text"
+          :placeholder="f.schema.placeholder || '输入后按回车或逗号添加'"
+          @keydown="onTagKeydown($event, f.id)"
+          @blur="commitTagDraft(f.id)"
+        />
+      </div>
+
+      <!-- date_range -->
+      <div v-else-if="f.schema.widget === 'date_range'" class="row">
+        <input
+          type="date"
+          class="field"
+          aria-label="开始日期"
+          :value="(filterValues[f.id] as Record<string, string>)?.from || ''"
+          @input="updateRangeField(f.id, 'from', ($event.target as HTMLInputElement).value)"
+        />
+        <span class="sep">至</span>
+        <input
+          type="date"
+          class="field"
+          aria-label="结束日期"
+          :value="(filterValues[f.id] as Record<string, string>)?.to || ''"
+          @input="updateRangeField(f.id, 'to', ($event.target as HTMLInputElement).value)"
+        />
+      </div>
+
+      <!-- size_range (MB) with quick presets -->
+      <div v-else-if="f.schema.widget === 'size_range'">
+        <div class="row mb-1">
+          <button
+            v-for="sp in sizePresets"
+            :key="sp.label"
+            type="button"
+            class="chip"
+            :class="{ on: isSizePresetActive(f.id, sp.min, sp.max) }"
+            @click="applySizePreset(f.id, sp.min, sp.max)"
           >
-            <option value="">{{ f.schema.placeholder || '全部' }}</option>
-            <option v-for="opt in getOptions(f)" :key="String(opt.value)" :value="opt.value">
-              {{ opt.label }}<template v-if="opt.count"> ({{ opt.count }})</template>
-            </option>
-          </select>
-
-          <!-- multi_select_mode (e.g. QuMagie Faces OR/AND) -->
-          <div v-else-if="f.schema.widget === 'multi_select_mode'" class="multi-box">
-            <div class="multi-toolbar">
-              <input
-                v-model="selectSearch[f.id]"
-                type="text"
-                class="input input-xs"
-                placeholder="筛选选项..."
-              />
-              <div v-if="f.schema.modes?.length" class="mode-switch">
-                <button
-                  v-for="m in f.schema.modes"
-                  :key="String(m.value)"
-                  type="button"
-                  class="chip chip-xs"
-                  :class="{ 'chip-active': getMultiMode(f.id).mode === String(m.value) }"
-                  @click="setMultiMode(f.id, String(m.value))"
-                >
-                  {{ m.label }}
-                </button>
-              </div>
-            </div>
-            <div v-if="loadingOptions[f.id]" class="hint-text">正在加载选项...</div>
-            <div v-else-if="optionErrors[f.id]" class="err-text">{{ optionErrors[f.id] }}</div>
-            <div v-else class="chip-scroll">
-              <button
-                v-for="opt in getOptions(f).slice(0, 60)"
-                :key="String(opt.value)"
-                type="button"
-                class="chip"
-                :class="{ 'chip-active': getMultiMode(f.id).values.includes(opt.value) }"
-                @click="toggleMultiModeItem(f.id, opt.value)"
-              >
-                {{ opt.label }}<span v-if="opt.count" class="chip-count">{{ opt.count }}</span>
-              </button>
-            </div>
-          </div>
-
-          <!-- multi_select (e.g. 420 AI object tags) -->
-          <div v-else-if="f.schema.widget === 'multi_select'" class="multi-box">
-            <div class="multi-toolbar">
-              <input
-                v-model="selectSearch[f.id]"
-                type="text"
-                class="input input-xs"
-                placeholder="搜索标签（如 截屏、名片、动物）..."
-              />
-            </div>
-            <div v-if="loadingOptions[f.id]" class="hint-text">正在加载选项...</div>
-            <div v-else-if="optionErrors[f.id]" class="err-text">{{ optionErrors[f.id] }}</div>
-            <div v-else class="chip-scroll">
-              <button
-                v-for="opt in getOptions(f).slice(0, 80)"
-                :key="String(opt.value)"
-                type="button"
-                class="chip"
-                :class="{ 'chip-active': isChipActive(f.id, opt.value) }"
-                @click="toggleChip(f.id, opt.value)"
-              >
-                {{ opt.label }}<span v-if="opt.count" class="chip-count">{{ opt.count }}</span>
-              </button>
-            </div>
-          </div>
-
-          <!-- fallback text -->
+            {{ sp.label }}
+          </button>
+        </div>
+        <div class="row">
           <input
-            v-else
-            type="text"
-            class="input input-sm"
-            :placeholder="f.schema.placeholder"
-            :value="filterValues[f.id] ?? ''"
-            @input="setFilter(f.id, ($event.target as HTMLInputElement).value)"
+            type="number"
+            min="0"
+            step="0.1"
+            class="field num"
+            placeholder="最小"
+            aria-label="最小 MB"
+            :value="getSizeMB(f.id, 'min')"
+            @input="updateRangeField(f.id, 'min', ($event.target as HTMLInputElement).value, 1024 * 1024)"
           />
+          <span class="sep">–</span>
+          <input
+            type="number"
+            min="0"
+            step="0.1"
+            class="field num"
+            placeholder="最大"
+            aria-label="最大 MB"
+            :value="getSizeMB(f.id, 'max')"
+            @input="updateRangeField(f.id, 'max', ($event.target as HTMLInputElement).value, 1024 * 1024)"
+          />
+          <span class="sep">MB</span>
         </div>
       </div>
+
+      <!-- number_range -->
+      <div v-else-if="f.schema.widget === 'number_range'" class="row">
+        <input
+          type="number"
+          class="field num"
+          :min="f.schema.min"
+          :max="f.schema.max"
+          placeholder="起始"
+          :value="(filterValues[f.id] as Record<string, unknown>)?.min ?? ''"
+          @input="updateRangeField(f.id, 'min', ($event.target as HTMLInputElement).value)"
+        />
+        <span class="sep">–</span>
+        <input
+          type="number"
+          class="field num"
+          :min="f.schema.min"
+          :max="f.schema.max"
+          placeholder="结束"
+          :value="(filterValues[f.id] as Record<string, unknown>)?.max ?? ''"
+          @input="updateRangeField(f.id, 'max', ($event.target as HTMLInputElement).value)"
+        />
+      </div>
+
+      <!-- max_depth stepper -->
+      <div v-else-if="f.schema.widget === 'number' && f.id === 'max_depth'" class="stepper">
+        <button type="button" aria-label="减少深度" @click="stepDepth(f.id, -1, f.schema.max || 20)">−</button>
+        <output>{{ Number(filterValues[f.id] || 0) > 0 ? `${filterValues[f.id]} 层` : '不限' }}</output>
+        <button type="button" aria-label="增加深度" @click="stepDepth(f.id, 1, f.schema.max || 20)">+</button>
+      </div>
+
+      <!-- generic number -->
+      <input
+        v-else-if="f.schema.widget === 'number'"
+        type="number"
+        class="field num"
+        :min="f.schema.min"
+        :max="f.schema.max"
+        :placeholder="f.schema.placeholder"
+        :value="filterValues[f.id] ?? ''"
+        @input="setFilter(f.id, ($event.target as HTMLInputElement).value ? Number(($event.target as HTMLInputElement).value) : undefined)"
+      />
+
+      <!-- toggle -->
+      <label v-else-if="f.schema.widget === 'toggle'" class="toggle-row">
+        <input
+          type="checkbox"
+          :checked="Boolean(filterValues[f.id])"
+          @change="setFilter(f.id, props.flat ? ($event.target as HTMLInputElement).checked : (($event.target as HTMLInputElement).checked || undefined))"
+        />
+        <span>{{ f.label }}</span>
+      </label>
+
+      <!-- select -->
+      <select
+        v-else-if="f.schema.widget === 'select'"
+        class="field full"
+        :value="filterValues[f.id] ?? ''"
+        @change="setFilter(f.id, ($event.target as HTMLSelectElement).value || undefined)"
+      >
+        <option value="">{{ f.schema.placeholder || '全部' }}</option>
+        <option v-for="opt in getOptions(f)" :key="String(opt.value)" :value="opt.value">
+          {{ opt.label }}<template v-if="opt.count"> ({{ opt.count }})</template>
+        </option>
+      </select>
+
+      <!-- multi_select_mode (e.g. QuMagie Faces OR/AND) -->
+      <div v-else-if="f.schema.widget === 'multi_select_mode'" class="multi-box">
+        <div class="multi-toolbar">
+          <input
+            v-model="selectSearch[f.id]"
+            type="text"
+            class="field"
+            placeholder="筛选选项…"
+          />
+          <div v-if="f.schema.modes?.length" class="mode-switch">
+            <button
+              v-for="m in f.schema.modes"
+              :key="String(m.value)"
+              type="button"
+              class="chip chip-xs"
+              :class="{ on: getMultiMode(f.id).mode === String(m.value) }"
+              @click="setMultiMode(f.id, String(m.value))"
+            >
+              {{ m.label }}
+            </button>
+          </div>
+        </div>
+        <div v-if="loadingOptions[f.id]" class="hint-text">正在加载选项…</div>
+        <div v-else-if="optionErrors[f.id]" class="err-text">{{ optionErrors[f.id] }}</div>
+        <div v-else class="chip-scroll">
+          <button
+            v-for="opt in getOptions(f).slice(0, 60)"
+            :key="String(opt.value)"
+            type="button"
+            class="chip"
+            :class="{ on: getMultiMode(f.id).values.includes(opt.value) }"
+            @click="toggleMultiModeItem(f.id, opt.value)"
+          >
+            {{ opt.label }}<span v-if="opt.count" class="chip-count">{{ opt.count }}</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- multi_select (e.g. 420 AI object tags) -->
+      <div v-else-if="f.schema.widget === 'multi_select'" class="multi-box">
+        <div class="multi-toolbar">
+          <input
+            v-model="selectSearch[f.id]"
+            type="text"
+            class="field"
+            placeholder="搜索标签（如 截屏、名片、动物）…"
+          />
+        </div>
+        <div v-if="loadingOptions[f.id]" class="hint-text">正在加载选项…</div>
+        <div v-else-if="optionErrors[f.id]" class="err-text">{{ optionErrors[f.id] }}</div>
+        <div v-else class="chip-scroll">
+          <button
+            v-for="opt in getOptions(f).slice(0, 80)"
+            :key="String(opt.value)"
+            type="button"
+            class="chip"
+            :class="{ on: isChipActive(f.id, opt.value) }"
+            @click="toggleChip(f.id, opt.value)"
+          >
+            {{ opt.label }}<span v-if="opt.count" class="chip-count">{{ opt.count }}</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- fallback text -->
+      <input
+        v-else
+        type="text"
+        class="field full"
+        :placeholder="f.schema.placeholder"
+        :value="filterValues[f.id] ?? ''"
+        @input="setFilter(f.id, ($event.target as HTMLInputElement).value)"
+      />
     </div>
   </div>
 </template>

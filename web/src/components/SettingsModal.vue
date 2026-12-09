@@ -309,38 +309,43 @@ const weekdays = [
 </script>
 
 <template>
-  <div v-if="open" class="drawer-mask" @click.self="emit('close')">
-    <aside class="drawer drawer-settings">
-      <header class="drawer-head">
-        <div>
-          <h3 class="drawer-title">⚙️ 系统与插件设置</h3>
+  <template v-if="open">
+    <div class="scrim" @click="emit('close')"></div>
+    <aside class="drawer drawer-settings" role="dialog" aria-label="系统与插件设置">
+      <header class="d-head">
+        <div style="flex: 1; min-width: 0">
+          <h3>系统与插件设置</h3>
           <div class="hint-text">配置持久化于 SQLite，保存后热生效（无需重启容器）</div>
         </div>
-        <button type="button" class="btn btn-secondary btn-sm" @click="emit('close')">关闭</button>
+        <button type="button" class="icon-btn" aria-label="关闭" @click="emit('close')">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12" /></svg>
+        </button>
       </header>
 
       <div class="settings-nav">
-        <button
-          type="button"
-          class="tab-btn"
-          :class="{ active: activeSection === 'directories' }"
-          @click="activeSection = 'directories'; notice = ''; errorMsg = ''"
-        >
-          📁 搜索目录
-        </button>
-        <button
-          type="button"
-          class="tab-btn"
-          :class="{ active: activeSection === 'plugins' }"
-          @click="activeSection = 'plugins'; notice = ''; errorMsg = ''"
-        >
-          🧩 插件设置与定时任务
-        </button>
+        <div class="modes">
+          <button
+            type="button"
+            class="mode"
+            :aria-selected="activeSection === 'directories'"
+            @click="activeSection = 'directories'; notice = ''; errorMsg = ''"
+          >
+            搜索目录
+          </button>
+          <button
+            type="button"
+            class="mode"
+            :aria-selected="activeSection === 'plugins'"
+            @click="activeSection = 'plugins'; notice = ''; errorMsg = ''"
+          >
+            插件设置与定时任务
+          </button>
+        </div>
       </div>
 
-      <div class="drawer-body">
-        <div v-if="loading" class="hint-text">正在加载配置...</div>
-        <div v-if="notice" class="ok-banner mb-2">✅ {{ notice }}</div>
+      <div class="d-body">
+        <div v-if="loading" class="hint-text">正在加载配置…</div>
+        <div v-if="notice" class="ok-banner mb-2">{{ notice }}</div>
         <div v-if="errorMsg" class="err-banner mb-2">{{ errorMsg }}</div>
 
         <!-- Section 1: Directories & Ignore Names -->
@@ -367,42 +372,39 @@ const weekdays = [
                 </td>
                 <td><code>{{ r.logical_path }}</code></td>
                 <td>
-                  <input v-model="r.label" type="text" class="input input-sm" :disabled="!r.mounted" />
+                  <input v-model="r.label" type="text" class="field full" :disabled="!r.mounted" />
                 </td>
                 <td>
-                  <span class="badge" :class="r.mounted ? 'badge-ok' : 'badge-off'">
+                  <span class="badge" :class="r.mounted ? 'ok' : 'off'">
                     {{ r.mounted ? '已挂载' : '未挂载' }}
                   </span>
                 </td>
                 <td>
-                  <button type="button" class="btn btn-ghost btn-xs" :disabled="idx === 0" @click="moveRoot(idx, -1)">↑</button>
-                  <button type="button" class="btn btn-ghost btn-xs" :disabled="idx === dirRoots.length - 1" @click="moveRoot(idx, 1)">↓</button>
+                  <button type="button" class="link" :disabled="idx === 0" @click="moveRoot(idx, -1)">↑</button>
+                  <button type="button" class="link" :disabled="idx === dirRoots.length - 1" @click="moveRoot(idx, 1)">↓</button>
                 </td>
               </tr>
             </tbody>
           </table>
 
           <div class="group-title mt-3">全局忽略目录 / 文件名（实时遍历与 sist2 扫描共用）</div>
-          <div class="tag-input-row mb-2">
+          <div class="tag-in mb-3">
+            <span v-for="n in ignoreNames" :key="n" class="chip on">
+              {{ n }}
+              <button type="button" class="x" :aria-label="`移除 ${n}`" @click="removeIgnoreName(n)">×</button>
+            </span>
             <input
               v-model="ignoreDraft"
               type="text"
-              class="input input-sm"
-              placeholder="输入要忽略的目录或文件名，如 @Recycle, .git, node_modules"
+              placeholder="输入后回车添加，如 @Recycle, .git, node_modules"
               @keydown.enter.prevent="addIgnoreName"
+              @blur="addIgnoreName"
             />
-            <button type="button" class="btn btn-secondary btn-sm" @click="addIgnoreName">添加</button>
-          </div>
-          <div class="chip-list mb-3">
-            <span v-for="n in ignoreNames" :key="n" class="chip chip-active">
-              {{ n }}
-              <button type="button" class="chip-x" @click="removeIgnoreName(n)">×</button>
-            </span>
           </div>
 
           <div class="settings-footer">
-            <button type="button" class="btn btn-primary" :disabled="saving" @click="saveDirectories">
-              {{ saving ? '保存中...' : '保存目录设置' }}
+            <button type="button" class="btn accent" :disabled="saving" @click="saveDirectories">
+              {{ saving ? '保存中…' : '保存目录设置' }}
             </button>
           </div>
         </div>
@@ -415,7 +417,7 @@ const weekdays = [
               :key="p.id"
               type="button"
               class="chip"
-              :class="{ 'chip-active': activePluginID === p.id }"
+              :class="{ on: activePluginID === p.id }"
               @click="activePluginID = p.id; notice = ''; errorMsg = ''"
             >
               {{ p.name }}
@@ -425,11 +427,11 @@ const weekdays = [
           <div v-if="activePlugin" class="plugin-card">
             <div class="plugin-card-head">
               <div>
-                <div class="field-label">{{ activePlugin.name }}</div>
+                <div style="font-weight: 600; font-size: 14px">{{ activePlugin.name }}</div>
                 <div class="hint-text">{{ activePlugin.description }}</div>
               </div>
-              <button type="button" class="btn btn-primary btn-sm" :disabled="saving" @click="saveActivePlugin">
-                {{ saving ? '保存中...' : '保存插件设置' }}
+              <button type="button" class="btn accent btn-sm" :disabled="saving" @click="saveActivePlugin">
+                {{ saving ? '保存中…' : '保存插件设置' }}
               </button>
             </div>
 
@@ -437,7 +439,7 @@ const weekdays = [
             <template v-if="activePlugin.id === 'sist2'">
               <div class="sist2-status-bar">
                 <div class="sist2-status-meta">
-                  <span class="badge" :class="sist2Status?.web_running ? 'badge-ok' : 'badge-off'">
+                  <span class="badge" :class="sist2Status?.web_running ? 'ok' : 'off'">
                     {{ sist2Status?.managed ? (sist2Status.web_running ? '内置 sist2 就绪' : '内置 sist2 未运行') : '外部 sist2 模式' }}
                   </span>
                   <span v-if="sist2Status?.search_db_bytes" class="hint-text">
@@ -451,13 +453,13 @@ const weekdays = [
                   <button
                     v-if="!sist2Status.active_job.running"
                     type="button"
-                    class="btn btn-primary btn-sm"
+                    class="btn primary btn-sm"
                     @click="triggerSist2Scan()"
                   >
-                    ▶ 立即增量更新全部
+                    立即增量更新全部
                   </button>
-                  <button v-else type="button" class="btn btn-danger btn-sm" @click="stopSist2Scan">
-                    ⏹ 停止当前扫描
+                  <button v-else type="button" class="btn danger btn-sm" @click="stopSist2Scan">
+                    停止当前扫描
                   </button>
                 </div>
               </div>
@@ -465,10 +467,10 @@ const weekdays = [
               <div v-if="sist2Status?.web_error" class="warn-banner mb-2">{{ sist2Status.web_error }}</div>
 
               <div v-if="sist2Status?.active_job.running" class="job-live-box mb-3">
-                <div class="status-live mb-1">
+                <div class="status-live mb-1" style="border: 0; padding: 0; background: none">
                   <span class="spinner"></span>
                   <span>
-                    {{ sist2Status.active_job.phase === 'merging' ? '正在合并检索库 search.sist2...' : sist2Status.active_job.phase === 'reloading' ? '正在重载内置 sist2 服务...' : `正在扫描 /${sist2Status.active_job.current_share || ''}（${sist2Status.active_job.completed_shares}/${sist2Status.active_job.total_shares}）` }}
+                    {{ sist2Status.active_job.phase === 'merging' ? '正在合并检索库 search.sist2…' : sist2Status.active_job.phase === 'reloading' ? '正在重载内置 sist2 服务…' : `正在扫描 /${sist2Status.active_job.current_share || ''}（${sist2Status.active_job.completed_shares}/${sist2Status.active_job.total_shares}）` }}
                   </span>
                 </div>
                 <pre v-if="sist2Status.active_job.log_lines?.length" class="log-box">{{ sist2Status.active_job.log_lines.slice(-15).join('\n') }}</pre>
@@ -479,17 +481,17 @@ const weekdays = [
                 <thead>
                   <tr>
                     <th style="width: 120px">共享目录</th>
-                    <th style="width: 170px">索引模式</th>
+                    <th style="width: 175px">索引模式</th>
                     <th>排除子路径（逗号分隔）</th>
                     <th style="width: 145px">已有索引</th>
-                    <th v-if="sist2Status?.managed" style="width: 72px">操作</th>
+                    <th v-if="sist2Status?.managed" style="width: 68px">操作</th>
                   </tr>
                 </thead>
                 <tbody>
                   <tr v-for="sp in sist2Shares" :key="sp.share">
                     <td><code>/{{ sp.share }}</code></td>
                     <td>
-                      <select v-model="sp.mode" class="input input-sm">
+                      <select v-model="sp.mode" class="field full">
                         <option value="off">不索引</option>
                         <option value="fast">仅文件名 (--fast)</option>
                         <option value="full">全文索引（无缩略图）</option>
@@ -500,7 +502,7 @@ const weekdays = [
                       <input
                         v-model="sist2ExcludeDrafts[sp.share]"
                         type="text"
-                        class="input input-sm"
+                        class="field full"
                         placeholder="如 container, temp"
                         :disabled="sp.mode === 'off'"
                       />
@@ -515,7 +517,7 @@ const weekdays = [
                     <td v-if="sist2Status?.managed">
                       <button
                         type="button"
-                        class="btn btn-ghost btn-xs"
+                        class="link"
                         :disabled="sp.mode === 'off' || Boolean(sist2Status.active_job.running)"
                         @click="triggerSist2Scan([sp.share])"
                       >
@@ -534,30 +536,30 @@ const weekdays = [
                 </label>
 
                 <div class="schedule-row">
-                  <label class="sort-label">
-                    周期
-                    <select v-model="sist2Schedule.mode" class="input input-sm" style="width: 130px">
+                  <label class="row">
+                    <span class="hint-text">周期</span>
+                    <select v-model="sist2Schedule.mode" class="field" style="width: 130px">
                       <option value="weekly">每周一次</option>
                       <option value="daily">每天一次</option>
                       <option value="cron">自定义 Cron</option>
                     </select>
                   </label>
 
-                  <label v-if="sist2Schedule.mode === 'weekly'" class="sort-label">
-                    星期
-                    <select v-model.number="sist2Schedule.weekday" class="input input-sm" style="width: 96px">
+                  <label v-if="sist2Schedule.mode === 'weekly'" class="row">
+                    <span class="hint-text">星期</span>
+                    <select v-model.number="sist2Schedule.weekday" class="field" style="width: 96px">
                       <option v-for="w in weekdays" :key="w.value" :value="w.value">{{ w.label }}</option>
                     </select>
                   </label>
 
-                  <label v-if="sist2Schedule.mode !== 'cron'" class="sort-label">
-                    时间
-                    <input v-model="sist2Schedule.time" type="time" class="input input-sm" style="width: 120px" />
+                  <label v-if="sist2Schedule.mode !== 'cron'" class="row">
+                    <span class="hint-text">时间</span>
+                    <input v-model="sist2Schedule.time" type="time" class="field" style="width: 120px" />
                   </label>
 
-                  <label v-else class="sort-label" style="flex: 1">
-                    5 段 Cron（分 时 日 月 周）
-                    <input v-model="sist2Schedule.cron" type="text" class="input input-sm" placeholder="30 3 * * 0" />
+                  <label v-else class="row" style="flex: 1">
+                    <span class="hint-text">5 段 Cron</span>
+                    <input v-model="sist2Schedule.cron" type="text" class="field full" placeholder="30 3 * * 0" />
                   </label>
                 </div>
               </div>
@@ -566,15 +568,16 @@ const weekdays = [
             </template>
 
             <!-- Generic Schema-driven Plugin Settings -->
-            <DynamicFilterForm
-              v-if="activePlugin.schema?.length"
-              :filters="activePlugin.schema.map((o) => ({ id: o.key, label: o.label, group: 'custom', order: 0, stages: [], applicable_providers: [], schema: o, has_dynamic_options: false }))"
-              :flat="true"
-              :provider-options="[]"
-              :filter-values="pluginDrafts[activePlugin.id] || {}"
-              :option-values="{}"
-              @update:filter-values="pluginDrafts[activePlugin.id] = $event"
-            />
+            <div v-if="activePlugin.schema?.length" style="border: 1px solid var(--line); border-radius: 10px; overflow: hidden">
+              <DynamicFilterForm
+                :filters="activePlugin.schema.map((o) => ({ id: o.key, label: o.label, group: 'custom', order: 0, stages: [], applicable_providers: [], schema: o, has_dynamic_options: false }))"
+                :flat="true"
+                :provider-options="[]"
+                :filter-values="pluginDrafts[activePlugin.id] || {}"
+                :option-values="{}"
+                @update:filter-values="pluginDrafts[activePlugin.id] = $event"
+              />
+            </div>
 
             <!-- sist2 Recent Task History -->
             <template v-if="activePlugin.id === 'sist2' && sist2Status?.history?.length">
@@ -582,7 +585,7 @@ const weekdays = [
               <div class="history-list">
                 <div v-for="run in sist2Status.history" :key="run.id" class="run-row">
                   <div class="run-head" @click="expandedRunID = expandedRunID === run.id ? null : run.id">
-                    <span class="badge" :class="run.status === 'success' ? 'badge-ok' : run.status === 'running' ? 'badge-source' : 'badge-off'">
+                    <span class="badge" :class="run.status === 'success' ? 'ok' : run.status === 'running' ? 'content' : 'off'">
                       {{ statusLabel(run.status) }}
                     </span>
                     <span class="run-summary">{{ run.summary || '执行中' }}</span>
@@ -598,5 +601,5 @@ const weekdays = [
         </div>
       </div>
     </aside>
-  </div>
+  </template>
 </template>
