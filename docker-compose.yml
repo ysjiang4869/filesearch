@@ -1,10 +1,11 @@
 services:
   filesearch:
-    image: filesearch:1.2.0
+    build: .
+    image: filesearch:latest
     container_name: filesearch
-    restart: "no"
+    restart: unless-stopped
     ports:
-      - "192.168.1.100:18450:8080"
+      - "18450:8080"
     environment:
       TZ: Asia/Shanghai
       FILESEARCH_ADDR: ":8080"
@@ -13,38 +14,34 @@ services:
       FILESEARCH_SMB_HOST: "192.168.1.100"
       FILESEARCH_CACHE_MAX_MB: "200"
       FILESEARCH_DOC_WORKERS: "2"
-      # 内置托管 sist2 web 与定时增量索引（无需独立容器与 docker.sock）
-      FILESEARCH_SIST2_BIN: "/tools/sist2"
-      FILESEARCH_SIST2_INDEX_DIR: "/index"
-      FILESEARCH_SIST2_URL: "http://127.0.0.1:4090"
-      FILESEARCH_SIST2_INDEXES: "/data/config/sist2-indexes.json"
-      FILESEARCH_SIST2_QUICK: "true"
       FILESEARCH_TESSERACT_LANG: "chi_sim+eng"
-      FILESEARCH_QUMAGIE_ENABLED: "true"
-      FILESEARCH_QUMAGIE_SOCKET: /tmp/mariadb10_mmc.sock
-      # 可选：接入独立 RapidOCR HTTP 服务提升扫描件中文识别率
+      # Optional: Embedded sist2 index management & built-in scheduler (no docker.sock needed)
+      # FILESEARCH_SIST2_BIN: "/tools/sist2"
+      # FILESEARCH_SIST2_INDEX_DIR: "/index"
+      # FILESEARCH_SIST2_URL: "http://127.0.0.1:4090"
+      # FILESEARCH_SIST2_QUICK: "true"
+      # Optional: QNAP QuMagie / Multimedia Console read-only MariaDB socket integration
+      FILESEARCH_QUMAGIE_ENABLED: "false"
+      # FILESEARCH_QUMAGIE_SOCKET: /tmp/mariadb10_mmc.sock
+      # FILESEARCH_QUMAGIE_USER: root
+      # FILESEARCH_QUMAGIE_PASSWORD: your_mariadb_password
+      # FILESEARCH_QUMAGIE_DB: s01
+      # Optional: External RapidOCR HTTP service for higher-accuracy CJK OCR
       # FILESEARCH_RAPIDOCR_URL: "http://192.168.1.100:18460/ocr"
-      # 可选：如需公网暴露可开启 Token 鉴权（局域网留空免登）
+      # Optional: Bearer/cookie auth token when exposing outside LAN
       # FILESEARCH_AUTH_TOKEN: ""
     volumes:
-      # 持久化懒缓存（SQLite WAL）、设置、预设、历史与外部插件目录
-      - /share/Public/container/filesearch/data:/data
-      # sist2 静态二进制（只读）与索引库目录（由应用内托管 web 与定时增量更新）
-      - /share/Public/container/filesearch/sist2-4.2.3:/tools/sist2:ro
-      - /share/Public/container/filesearch/sist2:/index
-      # QuMagie / Multimedia Console MariaDB 10 本地只读 socket
-      - /tmp/mariadb10_mmc.sock:/tmp/mariadb10_mmc.sock:ro
-      # 10 个业务共享目录（严格只读挂载；页面设置内可动态开关与排序）
-      - /share/Documents:/nas/Documents:ro
-      - /share/homes:/nas/homes:ro
-      - /share/Photos:/nas/Photos:ro
-      - /share/Library:/nas/Library:ro
-      - /share/Family:/nas/Family:ro
-      - /share/PC:/nas/PC:ro
-      - /share/Public:/nas/Public:ro
-      - /share/Multimedia:/nas/Multimedia:ro
-      - /share/Media:/nas/Media:ro
-      - /share/Download:/nas/Download:ro
+      # Persistent SQLite WAL store (settings, lazy doc/OCR cache, presets, history)
+      - ./data:/data
+      # Optional: Mount sist2 static binary & index folder for built-in sist2 indexing
+      # - ./sist2-static:/tools/sist2:ro
+      # - ./sist2-index:/index
+      # Optional: QNAP QuMagie MariaDB Unix socket (read-only)
+      # - /tmp/mariadb10_mmc.sock:/tmp/mariadb10_mmc.sock:ro
+      # Mount any host directories you want searchable (read-only recommended)
+      - /path/to/Documents:/nas/Documents:ro
+      - /path/to/Photos:/nas/Photos:ro
+      - /path/to/Library:/nas/Library:ro
     mem_limit: 768m
     memswap_limit: 1024m
     cpus: 1.5
@@ -53,5 +50,3 @@ services:
       options:
         max-size: "5m"
         max-file: "3"
-    labels:
-      com.centurylinklabs.watchtower.enable: "false"
