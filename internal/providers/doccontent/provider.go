@@ -21,18 +21,82 @@ type Provider struct {
 	fsProvider *filesystem.Provider
 	reg        *registry.Registry
 	store      *cache.Store
-	workers    int
+
+	mu                   sync.RWMutex
+	workers              int
+	defaultMaxCandidates int
 }
 
 func New(fsProvider *filesystem.Provider, reg *registry.Registry, store *cache.Store, workers int) *Provider {
 	if workers < 1 {
 		workers = 2
 	}
-	return &Provider{
-		fsProvider: fsProvider,
-		reg:        reg,
-		store:      store,
-		workers:    workers,
+	p := &Provider{
+		fsProvider:           fsProvider,
+		reg:                  reg,
+		store:                store,
+		workers:              workers,
+		defaultMaxCandidates: 2000,
+	}
+	if store != nil {
+		var saved map[string]any
+		if ok, err := store.GetSetting(context.Background(), "plugin:doc_content", &saved); err == nil && ok {
+			p.applySettings(saved)
+		}
+	}
+	return p
+}
+
+func (p *Provider) SettingsSchema() []plugin.FieldSchema {
+	minW, maxW := 1.0, 8.0
+	minC, maxC := 50.0, 10000.0
+	return []plugin.FieldSchema{
+		{
+			Key:          "workers",
+			Label:        "文档解析 / OCR 并发数",
+			Description:  "按需解析 PDF/Office 或触发 Tesseract OCR 的并发 worker 数（N5105 建议 1～2）",
+			Widget:       "number",
+			DefaultValue: 2,
+			Min:          &minW,
+			Max:          &maxW,
+		},
+		{
+			Key:          "default_max_candidates",
+			Label:        "默认候选文件上限",
+			Description:  "单次按需正文检索的默认候选截断值（防止误扫大目录耗时过久）",
+			Widget:       "number",
+			DefaultValue: 2000,
+			Min:          &minC,
+			Max:          &maxC,
+		},
+	}
+}
+
+func (p *Provider) GetSettings() map[string]any {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return map[string]any{
+		"workers":                p.workers,
+		"default_max_candidates": p.defaultMaxCandidates,
+	}
+}
+
+func (p *Provider) UpdateSettings(ctx context.Context, values map[string]any) error {
+	p.applySettings(values)
+	if p.store != nil {
+		return p.store.SetSetting(ctx, "plugin:doc_content", p.GetSettings())
+	}
+	return nil
+}
+
+func (p *Provider) applySettings(values map[string]any) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if w := common.OptionInt(values, "workers", p.workers); w >= 1 && w <= 8 {
+		p.workers = w
+	}
+	if mc := common.OptionInt(values, "default_max_candidates", p.defaultMaxCandidates); mc >= 50 && mc <= 10000 {
+		p.defaultMaxCandidates = mc
 	}
 }
 
@@ -95,11 +159,16 @@ func (p *Provider) OptionSchema() []plugin.FieldSchema {
 }
 
 func (p *Provider) Execute(ctx context.Context, cq *plugin.CompiledQuery, emit plugin.EventEmitter) error {
+	p.mu.RLock()
+	defaultMaxCand := p.defaultMaxCandidates
+	workerCfg := p.workers
+	p.mu.RUnlock()
+
 	enableOCR := common.OptionBool(cq.Options, "enable_ocr", false)
 	ocrMaxPages := common.OptionInt(cq.Options, "ocr_max_pages", 30)
-	maxCandidates := common.OptionInt(cq.Options, "max_candidates", 2000)
+	maxCandidates := common.OptionInt(cq.Options, "max_candidates", defaultMaxCand)
 	if maxCandidates <= 0 {
-		maxCandidates = 2000
+		maxCandidates = defaultMaxCand
 	}
 	if enableOCR && maxCandidates > 500 {
 		// Keep OCR guard tighter unless user explicitly lowered/scoped.
@@ -124,10 +193,20 @@ func (p *Provider) Execute(ctx context.Context, cq *plugin.CompiledQuery, emit p
 		candidates []*plugin.Candidate
 		capped     bool
 	)
-	scanned, err := p.fsProvider.ScanCandidates(ctx, cq, false, false, func(c *plugin.Candidate) bool {
-		if len(p.reg.ExtractorsFor(c.Ext, extOpts)) == 0 {
-			return true
-		}
+	scanned, err := p.fsProvider.ScanCandidatesWithOptions(ctx, cq, filesystem.ScanOptions{
+		PreStatFilter: func(_ string, ext string) bool {
+			return len(p.reg.ExtractorsFor(ext, extOpts)) > 0
+		},
+		OnProgress: func(sc int64) {
+			emit(plugin.SearchEvent{
+				Type: "stage",
+				Data: map[string]any{
+					"stage":   "funnel_start",
+					"message": fmt.Sprintf("阶段一：正在并发初筛候选文件... 已扫描 %d 个文件", sc),
+				},
+			})
+		},
+	}, func(c *plugin.Candidate) bool {
 		if len(candidates) >= maxCandidates {
 			capped = true
 			return false
@@ -170,7 +249,7 @@ func (p *Provider) Execute(ctx context.Context, cq *plugin.CompiledQuery, emit p
 	}
 	close(jobs)
 
-	workerCount := p.workers
+	workerCount := workerCfg
 	if len(candidates) < workerCount {
 		workerCount = len(candidates)
 	}

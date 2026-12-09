@@ -5,6 +5,7 @@ import DirectoryPicker from './components/DirectoryPicker.vue'
 import DynamicFilterForm from './components/DynamicFilterForm.vue'
 import PreviewDrawer from './components/PreviewDrawer.vue'
 import ResultCard from './components/ResultCard.vue'
+import SettingsModal from './components/SettingsModal.vue'
 import type {
   CacheStats,
   Capabilities,
@@ -35,6 +36,7 @@ const limit = ref(200)
 const showFilters = ref(true)
 const showSidebar = ref(false)
 const showCacheModal = ref(false)
+const showSettings = ref(false)
 const previewHit = ref<SearchHit | null>(null)
 
 const searching = ref(false)
@@ -45,6 +47,32 @@ const doneSummary = ref('')
 const warnings = ref<string[]>([])
 const errorMsg = ref('')
 let abortCtrl: AbortController | null = null
+let sortTimer: ReturnType<typeof setTimeout> | null = null
+
+function sortHitsNow() {
+  hits.value.sort((a, b) => {
+    const key = sortBy.value
+    const av = key === 'name' ? a.name : key === 'time' ? a.mtime : key === 'size' ? a.size : a.score
+    const bv = key === 'name' ? b.name : key === 'time' ? b.mtime : key === 'size' ? b.size : b.score
+    const cmp = typeof av === 'string' ? av.localeCompare(String(bv)) : Number(av) - Number(bv)
+    return sortOrder.value === 'asc' ? cmp : -cmp
+  })
+}
+
+function scheduleSort() {
+  if (sortTimer !== null) return
+  sortTimer = setTimeout(() => {
+    sortTimer = null
+    sortHitsNow()
+  }, 40)
+}
+
+function clearSortTimer() {
+  if (sortTimer !== null) {
+    clearTimeout(sortTimer)
+    sortTimer = null
+  }
+}
 
 const activeProvider = computed(() =>
   caps.value?.providers.find((p) => p.id === activeProviderID.value),
@@ -148,10 +176,10 @@ async function runSearch() {
       {
         onStage(data) {
           if (data.message) stageMsg.value = String(data.message)
-          if (data.warning) warnings.value.push(String(data.warning))
-          if (typeof data.scanned_files === 'number') {
+          else if (typeof data.scanned_files === 'number') {
             stageMsg.value = `已扫描 ${data.scanned_files} 个文件，候选 ${data.candidates ?? 0} 个`
           }
+          if (data.warning) warnings.value.push(String(data.warning))
         },
         onProgress(data) {
           const proc = Number(data.processed || 0)
@@ -164,16 +192,14 @@ async function runSearch() {
           const idx = hits.value.findIndex(h => h.rel_path === hit.rel_path)
           if (idx >= 0) hits.value[idx] = hit
           else hits.value.push(hit)
-          hits.value.sort((a,b) => {
-            const key = sortBy.value
-            const av = key === 'name' ? a.name : key === 'time' ? a.mtime : key === 'size' ? a.size : a.score
-            const bv = key === 'name' ? b.name : key === 'time' ? b.mtime : key === 'size' ? b.size : b.score
-            const cmp = typeof av === 'string' ? av.localeCompare(String(bv)) : Number(av)-Number(bv)
-            return sortOrder.value === 'asc' ? cmp : -cmp
-          })
+          scheduleSort()
         },
-        onSnapshot(finalHits) { hits.value = finalHits },
+        onSnapshot(finalHits) {
+          clearSortTimer()
+          hits.value = Array.isArray(finalHits) ? finalHits : []
+        },
         onDone(data) {
+          clearSortTimer()
           const ms = Number(data.elapsed_ms || 0)
           const total = Number(data.total_hits ?? hits.value.length)
           const trunc = data.truncated ? '（已截断至上限）' : ''
@@ -199,6 +225,7 @@ async function runSearch() {
       doneSummary.value = `已停止 · 当前已收集 ${hits.value.length} 条`
     }
   } finally {
+    clearSortTimer()
     searching.value = false
     abortCtrl = null
     refreshMeta()
@@ -206,6 +233,7 @@ async function runSearch() {
 }
 
 function stopSearch() {
+  clearSortTimer()
   abortCtrl?.abort()
 }
 
@@ -214,6 +242,21 @@ async function refreshMeta() {
     const [h, cs] = await Promise.all([api.history(), api.cacheStats()])
     history.value = h.history || []
     cacheStats.value = cs
+  } catch {
+    // ignore
+  }
+}
+
+async function refreshCapabilitiesAndRoots() {
+  try {
+    const [c, r] = await Promise.all([api.capabilities(), api.roots()])
+    caps.value = c
+    roots.value = r.roots || []
+    const validPrefixes = new Set(roots.value.map((x) => x.logical_path))
+    selectedRoots.value = selectedRoots.value.filter((p) => {
+      const top = '/' + p.replace(/^\/+/, '').split('/')[0]
+      return validPrefixes.has(top)
+    })
   } catch {
     // ignore
   }
@@ -243,8 +286,8 @@ function applyRequest(req: SearchRequest) {
   selectProvider(req.provider || 'filesystem')
   selectedRoots.value = req.roots || []
   queryText.value = req.query || ''
-  regexMode.value = Boolean(req.regex)
-  caseSensitive.value = Boolean(req.case_sensitive)
+  regexMode.value = Boolean(activeProvider.value?.query.regex && req.regex)
+  caseSensitive.value = Boolean(activeProvider.value?.query.case_sensitive && req.case_sensitive)
   filterValues.value = { ...(req.filters || {}) }
   optionValues.value = { ...(req.options || {}) }
   if (req.sort_by) sortBy.value = req.sort_by
@@ -297,6 +340,9 @@ async function clearCache() {
       </nav>
 
       <div class="top-actions">
+        <button type="button" class="btn btn-secondary btn-sm" @click="showSettings = true">
+          ⚙️ 设置
+        </button>
         <button type="button" class="btn btn-secondary btn-sm" @click="showSidebar = !showSidebar">
           ⭐ 预设与历史
         </button>
@@ -468,5 +514,6 @@ async function clearCache() {
     </div>
 
     <PreviewDrawer :hit="previewHit" @close="previewHit = null" />
+    <SettingsModal :open="showSettings" @close="showSettings = false" @updated="refreshCapabilitiesAndRoots" />
   </div>
 </template>

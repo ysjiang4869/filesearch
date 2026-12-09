@@ -1,12 +1,15 @@
 import type {
   CacheStats,
   Capabilities,
+  DirectorySettings,
   HistoryItem,
   OptionItem,
   Preset,
   RootInfo,
   SearchHit,
   SearchRequest,
+  SettingsResponse,
+  Sist2Status,
   TreeNode,
 } from './types'
 
@@ -45,6 +48,33 @@ export const api = {
   clearHistory: () => reqJSON<{ status: string }>('/api/history', { method: 'DELETE' }),
   cacheStats: () => reqJSON<CacheStats>('/api/cache'),
   clearCache: () => reqJSON<{ status: string }>('/api/cache', { method: 'DELETE' }),
+  settings: () => reqJSON<SettingsResponse>('/api/settings'),
+  saveDirectorySettings: (payload: DirectorySettings) =>
+    reqJSON<{ directories: DirectorySettings; roots: RootInfo[] }>('/api/settings/directories', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  savePluginSettings: (id: string, values: Record<string, unknown>) =>
+    reqJSON<{ id: string; values: Record<string, unknown> }>(
+      `/api/settings/plugins/${encodeURIComponent(id)}`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(values),
+      },
+    ),
+  sist2Status: () => reqJSON<Sist2Status>('/api/plugins/sist2/status'),
+  sist2Run: (shares?: string[]) =>
+    reqJSON<{ status: string; state: Sist2Status }>('/api/plugins/sist2/run', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(shares && shares.length ? { shares } : {}),
+    }),
+  sist2Stop: () =>
+    reqJSON<{ stopped: boolean; state: Sist2Status }>('/api/plugins/sist2/stop', {
+      method: 'POST',
+    }),
   previewJSON: (path: string) =>
     reqJSON<{ kind: string; name: string; size: number; truncated: boolean; content: string }>(
       `/api/files/preview?format=json&path=${encodeURIComponent(path)}`,

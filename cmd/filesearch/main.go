@@ -41,19 +41,27 @@ func main() {
 	defer store.Close()
 
 	mapper := pathmap.New(cfg.Roots, cfg.IgnoreNames, cfg.SMBHost)
+	api.ApplyPersistedDirectorySettings(context.Background(), cfg, store, mapper)
 	reg := registry.New()
 
 	// Initialize providers.
 	fsProv := filesystem.New(mapper)
+	fsProv.AttachStore(context.Background(), store)
 	qmProv := qumagie.New(cfg, mapper)
 	defer qmProv.Close()
 	docProv := doccontent.New(fsProv, reg, store, cfg.DocWorkers)
 	sistProv := sist2.New(cfg.Sist2URL, cfg.Sist2IndexesFile, mapper)
-	quickSources := []plugin.SearchProvider{fsProv, qmProv}
-	if cfg.Sist2Quick {
-		quickSources = append(quickSources, sistProv)
-	}
+	sistProv.AttachManager(cfg, store)
+	sistProv.Start(context.Background())
+	defer sistProv.Close()
+
+	quickSources := []plugin.SearchProvider{fsProv, qmProv, sistProv}
 	uniProv := unified.New(quickSources...)
+	if !cfg.Sist2Quick {
+		uniProv.AttachStore(context.Background(), store, "sist2")
+	} else {
+		uniProv.AttachStore(context.Background(), store)
+	}
 
 	// Register extensible plugins (adding new ones only requires registering here).
 	extractors.RegisterBuiltins(reg, cfg)
@@ -66,6 +74,7 @@ func main() {
 
 	coord := coordinator.New(reg, mapper, store, cfg.DefaultTimeoutSec)
 	srv := api.New(cfg, mapper, reg, fsProv, coord, store, webembed.Dist())
+	srv.SetSist2Provider(sistProv)
 
 	httpSrv := &http.Server{
 		Addr:              cfg.ListenAddr,

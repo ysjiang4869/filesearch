@@ -44,6 +44,16 @@ type ExtractorCapability struct {
 	Available  bool     `json:"available"`
 }
 
+// PluginSettingsDescriptor describes persistent settings exposed by a ConfigurablePlugin.
+type PluginSettingsDescriptor struct {
+	ID          string               `json:"id"`
+	Name        string               `json:"name"`
+	Description string               `json:"description"`
+	Order       int                  `json:"order"`
+	Schema      []plugin.FieldSchema `json:"schema"`
+	Values      map[string]any       `json:"values"`
+}
+
 // Capabilities aggregates all registered plugins for schema-driven UI rendering.
 type Capabilities struct {
 	Providers  []ProviderCapability  `json:"providers"`
@@ -256,4 +266,25 @@ func (r *Registry) Capabilities(ctx context.Context) Capabilities {
 	}
 
 	return caps
+}
+
+// PluginSettings collects settings descriptors from all registered providers implementing ConfigurablePlugin.
+func (r *Registry) PluginSettings() []PluginSettingsDescriptor {
+	providers := r.Providers()
+	out := make([]PluginSettingsDescriptor, 0, len(providers))
+	for _, p := range providers {
+		cp, ok := p.(plugin.ConfigurablePlugin)
+		if !ok {
+			continue
+		}
+		out = append(out, PluginSettingsDescriptor{
+			ID:          p.ID(),
+			Name:        p.Name(),
+			Description: p.Description(),
+			Order:       p.Order(),
+			Schema:      cp.SettingsSchema(),
+			Values:      cp.GetSettings(),
+		})
+	}
+	return out
 }

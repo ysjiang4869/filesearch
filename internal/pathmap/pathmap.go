@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 
 	"filesearch/internal/config"
 )
@@ -27,23 +28,33 @@ type Root struct {
 
 // Mapper safely translates between logical NAS paths (/Documents/...),
 // container paths (/nas/Documents/...), and QuMagie relative paths (Documents/...).
+// It supports concurrent hot-reload via Update().
 type Mapper struct {
+	mu          sync.RWMutex
 	roots       []Root
 	byName      map[string]Root
 	ignoreNames map[string]bool
+	ignoreList  []string
 	smbHost     string
 }
 
 // New constructs a Mapper from configured roots and ignored directory/file names.
 func New(roots []config.RootConfig, ignoreNames []string, smbHost string) *Mapper {
-	m := &Mapper{
-		byName:      make(map[string]Root, len(roots)),
-		ignoreNames: make(map[string]bool, len(ignoreNames)),
-		smbHost:     smbHost,
-	}
+	m := &Mapper{smbHost: smbHost}
+	m.Update(roots, ignoreNames)
+	return m
+}
+
+// Update atomically replaces configured roots and ignore names for zero-downtime settings reload.
+func (m *Mapper) Update(roots []config.RootConfig, ignoreNames []string) {
+	byName := make(map[string]Root, len(roots))
+	builtRoots := make([]Root, 0, len(roots))
+	ignoreMap := make(map[string]bool, len(ignoreNames))
+	ignoreList := make([]string, 0, len(ignoreNames))
 	for _, n := range ignoreNames {
-		if s := strings.TrimSpace(n); s != "" {
-			m.ignoreNames[s] = true
+		if s := strings.TrimSpace(n); s != "" && !ignoreMap[s] {
+			ignoreMap[s] = true
+			ignoreList = append(ignoreList, s)
 		}
 	}
 	for _, rc := range roots {
@@ -70,22 +81,41 @@ func New(roots []config.RootConfig, ignoreNames []string, smbHost string) *Mappe
 			AbsPath:     abs,
 			RealPath:    realPath,
 		}
-		m.roots = append(m.roots, r)
-		m.byName[name] = r
+		builtRoots = append(builtRoots, r)
+		byName[name] = r
 	}
-	return m
+	m.mu.Lock()
+	m.roots = builtRoots
+	m.byName = byName
+	m.ignoreNames = ignoreMap
+	m.ignoreList = ignoreList
+	m.mu.Unlock()
 }
 
 // Roots returns all configured roots in display order.
 func (m *Mapper) Roots() []Root {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
 	out := make([]Root, len(m.roots))
 	copy(out, m.roots)
 	return out
 }
 
+// IgnoreNames returns a copy of all configured ignored names.
+func (m *Mapper) IgnoreNames() []string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]string, len(m.ignoreList))
+	copy(out, m.ignoreList)
+	return out
+}
+
 // IsIgnored reports whether a directory or file base name should be skipped during traversal.
 func (m *Mapper) IsIgnored(name string) bool {
-	return m.ignoreNames[name]
+	m.mu.RLock()
+	ok := m.ignoreNames[name]
+	m.mu.RUnlock()
+	return ok
 }
 
 // NormalizeLogical cleans a logical path like "/Photos/2026/" -> "/Photos/2026".
@@ -122,7 +152,9 @@ func (m *Mapper) Resolve(logicalPath string, verifySymlink bool) (absPath string
 	}
 	trimmed := strings.TrimPrefix(cleanedLogical, "/")
 	parts := strings.SplitN(trimmed, "/", 2)
+	m.mu.RLock()
 	root, ok := m.byName[parts[0]]
+	m.mu.RUnlock()
 	if !ok {
 		return "", "", Root{}, fmt.Errorf("%w: %s", ErrOutsideRoot, cleanedLogical)
 	}
@@ -157,6 +189,8 @@ func (m *Mapper) ToLogical(absPath string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
 	for _, r := range m.roots {
 		if isWithin(abs, r.AbsPath) {
 			rel, err := filepath.Rel(r.AbsPath, abs)
@@ -180,7 +214,10 @@ func (m *Mapper) FromQuMagie(cFullPath, cFileName string) (logical string, ok bo
 		return "", false
 	}
 	top := strings.SplitN(dir, "/", 2)[0]
-	if _, exists := m.byName[top]; !exists {
+	m.mu.RLock()
+	_, exists := m.byName[top]
+	m.mu.RUnlock()
+	if !exists {
 		return "", false
 	}
 	full := "/" + dir
@@ -202,7 +239,10 @@ func (m *Mapper) ToQuMagiePrefix(logicalPath string) (string, error) {
 	}
 	trimmed := strings.TrimPrefix(cleaned, "/")
 	top := strings.SplitN(trimmed, "/", 2)[0]
-	if _, exists := m.byName[top]; !exists {
+	m.mu.RLock()
+	_, exists := m.byName[top]
+	m.mu.RUnlock()
+	if !exists {
 		return "", ErrOutsideRoot
 	}
 	if !strings.HasSuffix(trimmed, "/") {
@@ -215,8 +255,9 @@ func (m *Mapper) ToQuMagiePrefix(logicalPath string) (string, error) {
 // Overlapping child paths are deduplicated when a parent is already selected.
 func (m *Mapper) NormalizeSearchRoots(requested []string) ([]string, error) {
 	if len(requested) == 0 {
-		out := make([]string, 0, len(m.roots))
-		for _, r := range m.roots {
+		roots := m.Roots()
+		out := make([]string, 0, len(roots))
+		for _, r := range roots {
 			out = append(out, r.LogicalPath)
 		}
 		return out, nil

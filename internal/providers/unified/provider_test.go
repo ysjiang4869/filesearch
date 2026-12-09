@@ -81,3 +81,38 @@ func TestSourceTimeoutPreservesOtherResults(t *testing.T) {
 		t.Fatalf("err=%v hits=%v warn=%v", err, hits, warn)
 	}
 }
+
+type partialTimeoutSource struct {
+	source
+}
+
+func (s partialTimeoutSource) Execute(ctx context.Context, cq *plugin.CompiledQuery, emit plugin.EventEmitter) error {
+	emit(plugin.SearchEvent{Type: "hit", Data: plugin.SearchHit{ID: "partial", RelPath: "/Docs/partial.txt", Score: 80}})
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestSourceTimeoutPreservesStreamedPartialHits(t *testing.T) {
+	p := New(partialTimeoutSource{source: source{id: "filesystem"}})
+	p.timeout = 25 * time.Millisecond
+	var hits []plugin.SearchHit
+	var truncated bool
+	var warnMsg string
+	err := p.Execute(context.Background(), &plugin.CompiledQuery{Limit: 20, SortBy: "relevance"}, func(ev plugin.SearchEvent) {
+		if ev.Type == "snapshot" {
+			hits = ev.Data.([]plugin.SearchHit)
+		}
+		if ev.Type == "stage" {
+			m := ev.Data.(map[string]any)
+			if tFlag, ok := m["truncated"].(bool); ok && tFlag {
+				truncated = true
+			}
+			if w, ok := m["warning"].(string); ok {
+				warnMsg = w
+			}
+		}
+	})
+	if err != nil || len(hits) != 1 || hits[0].RelPath != "/Docs/partial.txt" || !truncated || warnMsg == "" {
+		t.Fatalf("err=%v hits=%+v truncated=%v warn=%q", err, hits, truncated, warnMsg)
+	}
+}

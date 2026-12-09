@@ -72,11 +72,6 @@ function setFilter(key: string, val: unknown) {
   emit('update:filterValues', next)
 }
 
-function setOption(key: string, val: unknown) {
-  const next = { ...props.optionValues, [key]: val }
-  emit('update:optionValues', next)
-}
-
 function toggleChip(key: string, val: string | number) {
   const cur = Array.isArray(props.filterValues[key]) ? [...(props.filterValues[key] as (string | number)[])] : []
   const idx = cur.indexOf(val)
@@ -322,7 +317,7 @@ const groupedFilters = computed(() => {
             <input
               type="checkbox"
               :checked="Boolean(filterValues[f.id])"
-              @change="setFilter(f.id, ($event.target as HTMLInputElement).checked || undefined)"
+              @change="setFilter(f.id, props.flat ? ($event.target as HTMLInputElement).checked : (($event.target as HTMLInputElement).checked || undefined))"
             />
             <span>{{ f.label }}</span>
           </label>

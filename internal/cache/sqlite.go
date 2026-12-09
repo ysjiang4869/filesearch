@@ -53,6 +53,18 @@ type HistoryItem struct {
 	CreatedAt   int64                `json:"created_at"`
 }
 
+// TaskRun records one manual or scheduled background task execution (e.g., sist2 incremental scan).
+type TaskRun struct {
+	ID         int64  `json:"id"`
+	PluginID   string `json:"plugin_id"`
+	Trigger    string `json:"trigger"` // "manual" | "schedule"
+	Status     string `json:"status"`  // "running" | "success" | "failed" | "cancelled"
+	Summary    string `json:"summary"`
+	LogTail    string `json:"log_tail"`
+	StartedAt  int64  `json:"started_at"`
+	FinishedAt int64  `json:"finished_at"`
+}
+
 // Open initializes the SQLite WAL database at dbPath.
 func Open(dbPath string, maxMB int64) (*Store, error) {
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
@@ -114,6 +126,24 @@ CREATE TABLE IF NOT EXISTS search_history (
     created_at   INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_search_history_time ON search_history(created_at DESC);
+
+CREATE TABLE IF NOT EXISTS app_settings (
+    key        TEXT PRIMARY KEY,
+    value_json TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS task_runs (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    plugin_id   TEXT NOT NULL,
+    trigger     TEXT NOT NULL,
+    status      TEXT NOT NULL,
+    summary     TEXT NOT NULL DEFAULT '',
+    log_tail    TEXT NOT NULL DEFAULT '',
+    started_at  INTEGER NOT NULL,
+    finished_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_task_runs_plugin ON task_runs(plugin_id, started_at DESC);
 `
 	_, err := db.Exec(schema)
 	return err
@@ -382,6 +412,115 @@ func (s *Store) ListHistory(ctx context.Context, limit int) ([]HistoryItem, erro
 func (s *Store) ClearHistory(ctx context.Context) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM search_history`)
 	return err
+}
+
+// GetSetting loads a JSON-encoded setting value by key.
+func (s *Store) GetSetting(ctx context.Context, key string, out any) (bool, error) {
+	if s == nil || s.db == nil {
+		return false, nil
+	}
+	var raw string
+	err := s.db.QueryRowContext(ctx, `SELECT value_json FROM app_settings WHERE key = ?`, key).Scan(&raw)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if err := json.Unmarshal([]byte(raw), out); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// SetSetting persists a JSON-encoded setting value by key.
+func (s *Store) SetSetting(ctx context.Context, key string, val any) error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	raw, err := json.Marshal(val)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `
+		INSERT INTO app_settings (key, value_json, updated_at)
+		VALUES (?, ?, ?)
+		ON CONFLICT(key) DO UPDATE SET
+			value_json = excluded.value_json,
+			updated_at = excluded.updated_at
+	`, key, string(raw), time.Now().Unix())
+	return err
+}
+
+// InsertTaskRun records a new background task execution and returns its row ID.
+func (s *Store) InsertTaskRun(ctx context.Context, run TaskRun) (int64, error) {
+	if s == nil || s.db == nil {
+		return 0, nil
+	}
+	res, err := s.db.ExecContext(ctx, `
+		INSERT INTO task_runs (plugin_id, trigger, status, summary, log_tail, started_at, finished_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+	`, run.PluginID, run.Trigger, run.Status, run.Summary, run.LogTail, run.StartedAt, run.FinishedAt)
+	if err != nil {
+		return 0, err
+	}
+	id, _ := res.LastInsertId()
+	// Retain latest 30 runs per plugin.
+	_, _ = s.db.ExecContext(ctx, `
+		DELETE FROM task_runs WHERE plugin_id = ? AND id NOT IN (
+			SELECT id FROM task_runs WHERE plugin_id = ? ORDER BY started_at DESC LIMIT 30
+		)
+	`, run.PluginID, run.PluginID)
+	return id, nil
+}
+
+// UpdateTaskRun updates status, summary, log tail, and finish timestamp for an existing run.
+func (s *Store) UpdateTaskRun(ctx context.Context, run TaskRun) error {
+	if s == nil || s.db == nil || run.ID <= 0 {
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx, `
+		UPDATE task_runs SET status = ?, summary = ?, log_tail = ?, finished_at = ?
+		WHERE id = ?
+	`, run.Status, run.Summary, run.LogTail, run.FinishedAt, run.ID)
+	return err
+}
+
+// MarkStaleRunsFailed cleans up any "running" rows left over after an abrupt restart.
+func (s *Store) MarkStaleRunsFailed(ctx context.Context, pluginID string) {
+	if s == nil || s.db == nil {
+		return
+	}
+	_, _ = s.db.ExecContext(ctx, `
+		UPDATE task_runs SET status = 'failed', summary = '进程重启中断', finished_at = ?
+		WHERE plugin_id = ? AND status = 'running'
+	`, time.Now().Unix(), pluginID)
+}
+
+// ListTaskRuns returns recent task execution records for a plugin.
+func (s *Store) ListTaskRuns(ctx context.Context, pluginID string, limit int) ([]TaskRun, error) {
+	if s == nil || s.db == nil {
+		return []TaskRun{}, nil
+	}
+	if limit <= 0 || limit > 30 {
+		limit = 10
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, plugin_id, trigger, status, summary, log_tail, started_at, finished_at
+		FROM task_runs WHERE plugin_id = ? ORDER BY started_at DESC LIMIT ?
+	`, pluginID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]TaskRun, 0)
+	for rows.Next() {
+		var r TaskRun
+		if err := rows.Scan(&r.ID, &r.PluginID, &r.Trigger, &r.Status, &r.Summary, &r.LogTail, &r.StartedAt, &r.FinishedAt); err == nil {
+			out = append(out, r)
+		}
+	}
+	return out, nil
 }
 
 func newID() string {

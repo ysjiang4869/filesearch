@@ -1,6 +1,6 @@
 services:
   filesearch:
-    image: filesearch:1.1.0
+    image: filesearch:1.2.0
     container_name: filesearch
     restart: "no"
     ports:
@@ -13,9 +13,11 @@ services:
       FILESEARCH_SMB_HOST: "192.168.1.100"
       FILESEARCH_CACHE_MAX_MB: "200"
       FILESEARCH_DOC_WORKERS: "2"
-      FILESEARCH_SIST2_URL: "http://sist2:4090"
+      # 内置托管 sist2 web 与定时增量索引（无需独立容器与 docker.sock）
+      FILESEARCH_SIST2_BIN: "/tools/sist2"
+      FILESEARCH_SIST2_INDEX_DIR: "/index"
+      FILESEARCH_SIST2_URL: "http://127.0.0.1:4090"
       FILESEARCH_SIST2_INDEXES: "/data/config/sist2-indexes.json"
-      # 仅在真实查询延迟验证后启用，不会触发扫描或 OCR
       FILESEARCH_SIST2_QUICK: "true"
       FILESEARCH_TESSERACT_LANG: "chi_sim+eng"
       FILESEARCH_QUMAGIE_ENABLED: "true"
@@ -25,11 +27,14 @@ services:
       # 可选：如需公网暴露可开启 Token 鉴权（局域网留空免登）
       # FILESEARCH_AUTH_TOKEN: ""
     volumes:
-      # 持久化懒缓存（SQLite WAL）、预设、历史与外部插件目录
+      # 持久化懒缓存（SQLite WAL）、设置、预设、历史与外部插件目录
       - /share/Public/container/filesearch/data:/data
+      # sist2 静态二进制（只读）与索引库目录（由应用内托管 web 与定时增量更新）
+      - /share/Public/container/filesearch/sist2-4.2.3:/tools/sist2:ro
+      - /share/Public/container/filesearch/sist2:/index
       # QuMagie / Multimedia Console MariaDB 10 本地只读 socket
       - /tmp/mariadb10_mmc.sock:/tmp/mariadb10_mmc.sock:ro
-      # 全部 11 个业务共享目录（严格只读挂载，与 /share 实机软链一一对应）
+      # 10 个业务共享目录（严格只读挂载；页面设置内可动态开关与排序）
       - /share/Documents:/nas/Documents:ro
       - /share/homes:/nas/homes:ro
       - /share/Photos:/nas/Photos:ro
@@ -39,36 +44,10 @@ services:
       - /share/Public:/nas/Public:ro
       - /share/Multimedia:/nas/Multimedia:ro
       - /share/Media:/nas/Media:ro
-      - /share/Backup:/nas/Backup:ro
       - /share/Download:/nas/Download:ro
-    mem_limit: 512m
-    memswap_limit: 768m
+    mem_limit: 768m
+    memswap_limit: 1024m
     cpus: 1.5
-    logging:
-      driver: json-file
-      options:
-        max-size: "5m"
-        max-file: "3"
-    labels:
-      com.centurylinklabs.watchtower.enable: "false"
-
-  sist2:
-    # 复用现有提取工具运行环境；官方静态二进制单独校验并只读挂载。
-    image: filesearch:1.1.0
-    container_name: filesearch-sist2
-    restart: "no"
-    entrypoint: ["/tools/sist2"]
-    command: ["web", "--bind", "0.0.0.0:4090", "--search-index", "/index/search.sist2", "/index/demo.sist2"]
-    ports:
-      - "127.0.0.1:18451:4090"
-    volumes:
-      - /share/Public/container/filesearch/sist2-4.2.3:/tools/sist2:ro
-      - /share/Public/container/filesearch/sist2:/index
-      # 接入验证仅有 3 份明确标注的示例文件；业务目录需单独选择后建索引。
-      - /share/Public/container/filesearch/demo:/nas/Public/container/filesearch/demo:ro
-    mem_limit: 256m
-    memswap_limit: 384m
-    cpus: 1.0
     logging:
       driver: json-file
       options:

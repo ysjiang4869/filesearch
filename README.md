@@ -8,8 +8,8 @@
 
 - **可控扫描**：文件名 / 按需正文仅在查询时扫描；sist2 使用指定目录的已有索引，扫描和 OCR 单独手动执行，当前没有自动定时任务。
 - **五个搜索模式（`SearchProvider`）**：
-  - `unified`（综合快搜）：并发检索文件名 + QuMagie，可选加入 sist2；结果陆续显示，结束时统一去重、排序和截断。每个来源限时 3 秒，失败 / 不支持本次条件会明确提示，不触发现场 OCR 或索引更新。
-  - `filesystem`（文件名快搜）：Go 并发遍历指定目录，按文件名和属性筛选，耗时取决于目录大小。
+  - `unified`（综合快搜）：并发检索文件名 + QuMagie，可选加入 sist2；结果陆续显示，结束时统一去重、排序和截断。每个来源限时 15 秒，超时保留已命中的部分结果并提示，失败 / 不支持本次条件会明确提示，不触发现场 OCR 或索引更新。
+  - `filesystem`（文件名快搜）：Go 有界并发（6 worker）BFS 遍历指定目录，跳过目录排序与无效 `lstat`，边扫边流式返回命中并推扫描进度，结束时统一排序截断。
   - `doc_content`（文档正文 / 按需 OCR）：两阶段漏斗（先初筛文件属性，再解析 `md/txt/pdf/docx/xlsx/pptx/epub/doc`），支持中文短词子串匹配并标出页码/行号；支持手动勾选按需 Tesseract OCR（`chi_sim+eng`），结果写入本地 SQLite WAL 懒缓存，重复查询可以省去部分提取成本，但仍需扫描目录并逐篇匹配。
   - `sist2`（sist2 索引搜索）：通过 sist2 4.2.3 的 SQLite HTTP API 查询预建正文 / OCR 索引；支持目录、文件类型、大小、修改年份 / 日期、排除目录和深度筛选。中文短词取决于引擎分词；不支持正则和大小写敏感，页面不会显示这些开关。
   - `qumagie`（媒体 / QuMagie AI & OCR）：只读直连 `/tmp/mariadb10_mmc.sock`（`s01` 库），直接复用 QuMagie 现成的人脸（含同框 `AND`）、420 类 AI 物体、22 万+图片 OCR、拍摄年份与设备信息。
@@ -44,9 +44,12 @@
    ```
 4. 浏览器访问：`http://192.168.1.100:18450/`。
 
-## sist2 接入与当前预览范围
+## sist2 接入与当前索引范围
 
-- 当前 NAS 只对 `/Public/container/filesearch/demo` 下 **3 个明确标注的示例文件**建立了索引；没有扫描业务目录。可搜索 `contract`、`contract -draft`、`SCANNEDCONTRACT` 验证正文、排除和 OCR。
+- 当前 NAS 已为 10 个业务共享目录（排除 `Backup`）建立分策略索引：
+  - **全文索引**（无缩略图、跳过压缩包、不开重型 OCR）：`Documents`、`Library`、`homes`、`Family`、`PC`、`Public`（排除 `/Public/container`）；
+  - **文件名快索引（`--fast`）**：`Photos`、`Media`、`Download`、`Multimedia`。
+- 使用 [index-shares.sh](index-shares.sh) 手动增量更新全部或指定共享目录的索引，重建 `search.sist2` 并重启 `filesearch-sist2`。OCR 为扫描参数（`--ocr`），搜索页不提供“立即 OCR”开关。
 - sist2 服务复用 filesearch 运行镜像，官方静态二进制单独只读挂载；并非在 filesearch 请求中启动 OCR。
 - 二进制固定版本：`https://github.com/sist2app/sist2/releases/download/v4.2.3/sist2-x64-linux-static`。
   SHA-256：`fb3db26df69965e2ce4c00db925b2708e245df04c56d930d6b93d3871076bcea`，保存到 `/share/Public/container/filesearch/sist2-4.2.3` 并赋可执行权限；它与源码构建出的 `filesearch:1.1.0` 镜像、已有索引共同组成 Compose 启动前提。

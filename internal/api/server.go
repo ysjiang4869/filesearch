@@ -21,21 +21,28 @@ import (
 	"filesearch/internal/plugin"
 	"filesearch/internal/providers/common"
 	"filesearch/internal/providers/filesystem"
+	"filesearch/internal/providers/sist2"
 	"filesearch/internal/registry"
 )
 
-const Version = "1.1.0"
+const Version = "1.2.0"
 
 // Server serves REST/SSE APIs and the embedded Vue SPA.
 type Server struct {
-	cfg        *config.Config
-	mapper     *pathmap.Mapper
-	reg        *registry.Registry
-	fsProvider *filesystem.Provider
-	coord      *coordinator.Coordinator
-	store      *cache.Store
-	staticFS   fs.FS
-	mux        *http.ServeMux
+	cfg           *config.Config
+	mapper        *pathmap.Mapper
+	reg           *registry.Registry
+	fsProvider    *filesystem.Provider
+	sist2Provider *sist2.Provider
+	coord         *coordinator.Coordinator
+	store         *cache.Store
+	staticFS      fs.FS
+	mux           *http.ServeMux
+}
+
+// SetSist2Provider binds the sist2 provider for task status/run/stop management APIs.
+func (s *Server) SetSist2Provider(p *sist2.Provider) {
+	s.sist2Provider = p
 }
 
 func New(
@@ -110,6 +117,14 @@ func (s *Server) routes() {
 
 	s.mux.HandleFunc("GET /api/cache", s.handleCacheStats)
 	s.mux.HandleFunc("DELETE /api/cache", s.handleClearCache)
+
+	s.mux.HandleFunc("GET /api/settings", s.handleGetSettings)
+	s.mux.HandleFunc("PUT /api/settings/directories", s.handleSaveDirectorySettings)
+	s.mux.HandleFunc("PUT /api/settings/plugins/{id}", s.handleSavePluginSettings)
+
+	s.mux.HandleFunc("GET /api/plugins/sist2/status", s.handleSist2Status)
+	s.mux.HandleFunc("POST /api/plugins/sist2/run", s.handleSist2Run)
+	s.mux.HandleFunc("POST /api/plugins/sist2/stop", s.handleSist2Stop)
 
 	s.mux.HandleFunc("/", s.handleSPA)
 }

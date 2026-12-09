@@ -2,23 +2,147 @@ package unified
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
 
+	"filesearch/internal/cache"
 	"filesearch/internal/plugin"
 	"filesearch/internal/providers/common"
 )
 
-// Provider fans out queries concurrently across fast sub-providers (filesystem + qumagie)
+// Provider fans out queries concurrently across fast sub-providers (filesystem + qumagie + optional sist2)
 // and merges hits by RelPath so one file appears once with combined badges and snippets.
 type Provider struct {
 	subProviders []plugin.SearchProvider
-	timeout      time.Duration
+	store        *cache.Store
+
+	cfgMu      sync.RWMutex
+	timeout    time.Duration
+	enabledIDs map[string]bool
 }
 
 func New(subs ...plugin.SearchProvider) *Provider {
-	return &Provider{subProviders: subs, timeout: 3 * time.Second}
+	enabled := make(map[string]bool, len(subs))
+	for _, s := range subs {
+		enabled[s.ID()] = true
+	}
+	return &Provider{
+		subProviders: subs,
+		timeout:      15 * time.Second,
+		enabledIDs:   enabled,
+	}
+}
+
+// AttachStore loads persisted unified plugin settings from SQLite.
+func (p *Provider) AttachStore(ctx context.Context, store *cache.Store, initialDisabled ...string) {
+	p.store = store
+	if len(initialDisabled) > 0 {
+		p.cfgMu.Lock()
+		for _, id := range initialDisabled {
+			p.enabledIDs[id] = false
+		}
+		p.cfgMu.Unlock()
+	}
+	if store == nil {
+		return
+	}
+	var saved map[string]any
+	if ok, err := store.GetSetting(ctx, "plugin:unified", &saved); err == nil && ok {
+		p.applySettings(saved)
+	}
+}
+
+func (p *Provider) SettingsSchema() []plugin.FieldSchema {
+	minT, maxT := 3.0, 60.0
+	opts := make([]plugin.OptionItem, 0, len(p.subProviders))
+	for _, sp := range p.subProviders {
+		opts = append(opts, plugin.OptionItem{Value: sp.ID(), Label: sp.Name()})
+	}
+	return []plugin.FieldSchema{
+		{
+			Key:          "timeout_sec",
+			Label:        "单来源超时上限（秒）",
+			Description:  "综合快搜等待单个子数据源的最长时间；超时会保留已流式返回的命中",
+			Widget:       "number",
+			DefaultValue: 15,
+			Min:          &minT,
+			Max:          &maxT,
+		},
+		{
+			Key:         "enabled_sources",
+			Label:       "参与综合快搜的数据源",
+			Description: "勾选会在综合快搜时并发聚合的来源",
+			Widget:      "chips",
+			Options:     opts,
+		},
+	}
+}
+
+func (p *Provider) GetSettings() map[string]any {
+	p.cfgMu.RLock()
+	defer p.cfgMu.RUnlock()
+	enabled := make([]string, 0, len(p.subProviders))
+	for _, sp := range p.subProviders {
+		if p.enabledIDs[sp.ID()] {
+			enabled = append(enabled, sp.ID())
+		}
+	}
+	return map[string]any{
+		"timeout_sec":     int(p.timeout.Round(time.Second).Seconds()),
+		"enabled_sources": enabled,
+	}
+}
+
+func (p *Provider) UpdateSettings(ctx context.Context, values map[string]any) error {
+	p.applySettings(values)
+	if p.store != nil {
+		return p.store.SetSetting(ctx, "plugin:unified", p.GetSettings())
+	}
+	return nil
+}
+
+func (p *Provider) applySettings(values map[string]any) {
+	p.cfgMu.Lock()
+	defer p.cfgMu.Unlock()
+	curSec := int(p.timeout.Round(time.Second).Seconds())
+	if t := common.OptionInt(values, "timeout_sec", curSec); t >= 3 && t <= 60 {
+		p.timeout = time.Duration(t) * time.Second
+	}
+	if raw, exists := values["enabled_sources"]; exists {
+		next := make(map[string]bool, len(p.subProviders))
+		switch list := raw.(type) {
+		case []string:
+			for _, id := range list {
+				next[id] = true
+			}
+		case []any:
+			for _, item := range list {
+				if id, ok := item.(string); ok {
+					next[id] = true
+				}
+			}
+		}
+		if len(next) > 0 {
+			p.enabledIDs = next
+		}
+	}
+}
+
+func (p *Provider) activeSubProviders() ([]plugin.SearchProvider, time.Duration) {
+	p.cfgMu.RLock()
+	defer p.cfgMu.RUnlock()
+	out := make([]plugin.SearchProvider, 0, len(p.subProviders))
+	for _, sp := range p.subProviders {
+		if len(p.enabledIDs) == 0 || p.enabledIDs[sp.ID()] {
+			out = append(out, sp)
+		}
+	}
+	if len(out) == 0 {
+		out = append(out, p.subProviders...)
+	}
+	return out, p.timeout
 }
 
 func (p *Provider) QueryCapabilities() plugin.QueryCapabilities {
@@ -61,6 +185,7 @@ func (p *Provider) SupportedSorts() []plugin.SortOption {
 func (p *Provider) OptionSchema() []plugin.FieldSchema { return nil }
 
 func (p *Provider) Execute(ctx context.Context, cq *plugin.CompiledQuery, emit plugin.EventEmitter) error {
+	subs, timeout := p.activeSubProviders()
 	var mu sync.Mutex
 	merged := make(map[string]*plugin.SearchHit)
 	var wg sync.WaitGroup
@@ -69,11 +194,11 @@ func (p *Provider) Execute(ctx context.Context, cq *plugin.CompiledQuery, emit p
 		defer mu.Unlock()
 		emit(plugin.SearchEvent{Type: "stage", Data: map[string]any{"warning": name + "：" + msg}})
 	}
-	for _, sp := range p.subProviders {
+	for _, sp := range subs {
 		wg.Add(1)
 		go func(sub plugin.SearchProvider) {
 			defer wg.Done()
-			run, cancel := context.WithTimeout(ctx, p.timeout)
+			run, cancel := context.WithTimeout(ctx, timeout)
 			defer cancel()
 			health := sub.HealthCheck(run)
 			if !health.Available {
@@ -100,7 +225,24 @@ func (p *Provider) Execute(ctx context.Context, cq *plugin.CompiledQuery, emit p
 				defer mu.Unlock()
 				if ev.Type != "hit" {
 					if ev.Type == "stage" {
-						emit(ev)
+						if m, ok := ev.Data.(map[string]any); ok {
+							fwd := make(map[string]any)
+							if w, ok := m["warning"].(string); ok && w != "" {
+								fwd["warning"] = sub.Name() + "：" + w
+							}
+							if t, ok := m["truncated"].(bool); ok && t {
+								fwd["truncated"] = true
+							}
+							if c, ok := m["capped"].(bool); ok && c {
+								fwd["capped"] = true
+							}
+							if msg, ok := m["message"].(string); ok && msg != "" {
+								fwd["message"] = sub.Name() + "：" + msg
+							}
+							if len(fwd) > 0 {
+								emit(plugin.SearchEvent{Type: "stage", Data: fwd})
+							}
+						}
 					}
 					return
 				}
@@ -118,7 +260,20 @@ func (p *Provider) Execute(ctx context.Context, cq *plugin.CompiledQuery, emit p
 				emit(plugin.SearchEvent{Type: "hit", Data: hit})
 			})
 			if err != nil && ctx.Err() == nil {
-				warn(sub.Name(), "本次检索未完成："+err.Error())
+				if errors.Is(err, context.DeadlineExceeded) {
+					limitLabel := timeout.String()
+					if timeout >= time.Second {
+						limitLabel = fmt.Sprintf("%d 秒", int(timeout.Round(time.Second).Seconds()))
+					}
+					mu.Lock()
+					emit(plugin.SearchEvent{Type: "stage", Data: map[string]any{
+						"truncated": true,
+						"warning":   fmt.Sprintf("%s：检索超过 %s 已提前结束，已保留当前命中的部分结果（建议缩小目录范围）", sub.Name(), limitLabel),
+					}})
+					mu.Unlock()
+				} else {
+					warn(sub.Name(), "本次检索未完成："+err.Error())
+				}
 			}
 		}(sp)
 	}

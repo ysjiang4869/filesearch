@@ -150,3 +150,87 @@ export interface CacheStats {
   preset_count: number
   history_count: number
 }
+
+export interface DirectoryRootSetting {
+  name: string
+  label: string
+  logical_path: string
+  enabled: boolean
+  mounted: boolean
+}
+
+export interface DirectorySettings {
+  roots: DirectoryRootSetting[]
+  ignore_names: string[]
+}
+
+export interface PluginSettingsDescriptor {
+  id: string
+  name: string
+  description: string
+  order: number
+  schema: FieldSchema[]
+  values: Record<string, unknown>
+}
+
+export interface SettingsResponse {
+  directories: DirectorySettings
+  plugins: PluginSettingsDescriptor[]
+}
+
+export interface Sist2ScheduleConfig {
+  enabled: boolean
+  mode: 'weekly' | 'daily' | 'cron'
+  weekday: number
+  time: string
+  cron: string
+}
+
+export interface Sist2SharePolicy {
+  share: string
+  mode: 'off' | 'fast' | 'full' | 'ocr'
+  exclude_dirs: string[]
+}
+
+export interface Sist2IndexFileInfo {
+  share: string
+  file_name: string
+  exists: boolean
+  size_bytes: number
+  updated_at: number
+}
+
+export interface Sist2ActiveJob {
+  running: boolean
+  run_id?: number
+  trigger?: string
+  phase?: string
+  current_share?: string
+  completed_shares: number
+  total_shares: number
+  started_at?: number
+  log_lines?: string[]
+}
+
+export interface TaskRun {
+  id: number
+  plugin_id: string
+  trigger: string
+  status: string
+  summary: string
+  log_tail: string
+  started_at: number
+  finished_at: number
+}
+
+export interface Sist2Status {
+  managed: boolean
+  web_running: boolean
+  web_error?: string
+  next_run_at?: number
+  search_db_bytes: number
+  search_db_updated_at: number
+  index_files: Sist2IndexFileInfo[]
+  active_job: Sist2ActiveJob
+  history: TaskRun[]
+}

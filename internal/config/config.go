@@ -33,6 +33,8 @@ type ExternalExtractorConfig struct {
 // Config holds runtime configuration for FileSearch.
 type Config struct {
 	Sist2URL           string
+	Sist2Bin           string
+	Sist2IndexDir      string
 	Sist2IndexesFile   string
 	Sist2Quick         bool
 	ListenAddr         string
@@ -70,7 +72,6 @@ var defaultShareOrder = []struct {
 	{"Public", "Public"},
 	{"Multimedia", "Multimedia"},
 	{"Media", "Media（影音）"},
-	{"Backup", "Backup（备份）"},
 	{"Download", "Download（下载）"},
 }
 
@@ -95,6 +96,8 @@ var defaultIgnoreNames = []string{
 func Load() (*Config, error) {
 	cfg := &Config{
 		Sist2URL:          strings.TrimRight(os.Getenv("FILESEARCH_SIST2_URL"), "/"),
+		Sist2Bin:          strings.TrimSpace(os.Getenv("FILESEARCH_SIST2_BIN")),
+		Sist2IndexDir:     envOr("FILESEARCH_SIST2_INDEX_DIR", "/index"),
 		Sist2IndexesFile:  envOr("FILESEARCH_SIST2_INDEXES", "/data/config/sist2-indexes.json"),
 		Sist2Quick:        envBool("FILESEARCH_SIST2_QUICK", false),
 		ListenAddr:        envOr("FILESEARCH_ADDR", ":8080"),
@@ -170,7 +173,11 @@ func loadRoots(rootsConfigFile, nasRootDir string) ([]RootConfig, error) {
 		}
 	}
 
-	// Auto-discover mounted directories under NASRootDir, keeping preferred order first.
+	return DiscoverAvailableRoots(nasRootDir), nil
+}
+
+// DiscoverAvailableRoots scans nasRootDir for all physically mounted directories, keeping preferred share order first.
+func DiscoverAvailableRoots(nasRootDir string) []RootConfig {
 	seen := make(map[string]bool)
 	var roots []RootConfig
 
@@ -205,7 +212,12 @@ func loadRoots(rootsConfigFile, nasRootDir string) ([]RootConfig, error) {
 		}
 	}
 
-	return roots, nil
+	return roots
+}
+
+// DefaultIgnoreNames returns a copy of built-in ignored directory/file names.
+func DefaultIgnoreNames() []string {
+	return append([]string(nil), defaultIgnoreNames...)
 }
 
 func loadExternalExtractors(pluginsDir, rapidOCREndpoint string) []ExternalExtractorConfig {

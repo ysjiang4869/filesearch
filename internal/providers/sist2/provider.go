@@ -11,11 +11,14 @@ import (
 	"net/http"
 	"os"
 	"path"
-	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
 
+	"filesearch/internal/cache"
+	"filesearch/internal/config"
 	"filesearch/internal/filters"
 	"filesearch/internal/pathmap"
 	"filesearch/internal/plugin"
@@ -35,16 +38,75 @@ type Provider struct {
 	bindings  []Index
 	configErr error
 	client    *http.Client
+	mgr       *Manager
+
+	mu        sync.RWMutex
+	cachedIdx []Index
+	cachedAt  time.Time
+	cacheTTL  time.Duration
 }
 
 func New(endpoint, bindingsFile string, mapper *pathmap.Mapper) *Provider {
-	p := &Provider{endpoint: strings.TrimRight(endpoint, "/"), mapper: mapper, client: &http.Client{Timeout: 15 * time.Second}}
+	p := &Provider{
+		endpoint: strings.TrimRight(endpoint, "/"),
+		mapper:   mapper,
+		client:   &http.Client{Timeout: 15 * time.Second},
+		cacheTTL: 10 * time.Second,
+	}
 	if b, err := os.ReadFile(bindingsFile); err == nil {
 		p.configErr = json.Unmarshal(b, &p.bindings)
 	} else if !os.IsNotExist(err) {
 		p.configErr = err
 	}
 	return p
+}
+
+// AttachManager wires persistent settings, scheduled incremental indexing, and optional embedded sist2 web supervision.
+func (p *Provider) AttachManager(cfg *config.Config, store *cache.Store) {
+	p.mgr = newManager(p, cfg, store, p.mapper)
+	if p.mgr.managed() && p.endpoint == "" {
+		p.endpoint = "http://" + p.mgr.bindAddr
+	}
+}
+
+func (p *Provider) Start(ctx context.Context) {
+	if p.mgr != nil {
+		p.mgr.Start(ctx)
+	}
+}
+
+func (p *Provider) Close() {
+	if p.mgr != nil {
+		p.mgr.Close()
+	}
+}
+
+func (p *Provider) Status(ctx context.Context) StatusSnapshot {
+	if p.mgr == nil {
+		return StatusSnapshot{IndexFiles: []IndexFileInfo{}, History: []cache.TaskRun{}}
+	}
+	return p.mgr.Status(ctx)
+}
+
+func (p *Provider) TriggerJob(trigger string, onlyShares []string) error {
+	if p.mgr == nil {
+		return fmt.Errorf("sist2 管理器未初始化")
+	}
+	return p.mgr.TriggerJob(trigger, onlyShares)
+}
+
+func (p *Provider) StopJob() bool {
+	if p.mgr == nil {
+		return false
+	}
+	return p.mgr.StopJob()
+}
+
+func (p *Provider) InvalidateCache() {
+	p.mu.Lock()
+	p.cachedIdx = nil
+	p.cachedAt = time.Time{}
+	p.mu.Unlock()
 }
 func (*Provider) ID() string   { return "sist2" }
 func (*Provider) Name() string { return "sist2 索引搜索" }
@@ -62,15 +124,29 @@ func (*Provider) QueryCapabilities() plugin.QueryCapabilities {
 	return plugin.QueryCapabilities{Hint: "输入关键词查询索引；空格分开多个词，| 表示任一，-词表示排除"}
 }
 func (p *Provider) OptionSchema() []plugin.FieldSchema {
-	opts := []plugin.OptionItem{{Value: "all", Label: "所有已接入索引"}}
-	for _, idx := range p.bindings {
+	p.mu.RLock()
+	source := p.cachedIdx
+	p.mu.RUnlock()
+	if len(source) == 0 {
+		source = p.bindings
+	}
+	opts := make([]plugin.OptionItem, 0, len(source))
+	for _, idx := range source {
 		label := idx.Name
 		if label == "" {
 			label = idx.LogicalRoot
 		}
 		opts = append(opts, plugin.OptionItem{Value: strconv.Itoa(idx.ID), Label: label})
 	}
-	return []plugin.FieldSchema{{Key: "index_id", Label: "搜索索引", Widget: "select", DefaultValue: "all", Options: opts, Description: "仅查询现有索引；扫描和 OCR 在 sist2 中管理"}}
+	return []plugin.FieldSchema{{
+		Key:          "index_id",
+		Label:        "搜索索引",
+		Widget:       "select",
+		Placeholder:  "所有已接入索引",
+		DefaultValue: "",
+		Options:      opts,
+		Description:  "仅查询现有索引；扫描和 OCR 在 sist2 中管理",
+	}}
 }
 func (p *Provider) request(ctx context.Context, method, route string, body any, out any) error {
 	var data []byte
@@ -106,11 +182,22 @@ func (p *Provider) indexes(ctx context.Context) ([]Index, error) {
 	if p.configErr != nil {
 		return nil, fmt.Errorf("索引映射配置无效: %w", p.configErr)
 	}
+	p.mu.RLock()
+	if len(p.cachedIdx) > 0 && time.Since(p.cachedAt) < p.cacheTTL {
+		out := append([]Index(nil), p.cachedIdx...)
+		p.mu.RUnlock()
+		return out, nil
+	}
+	p.mu.RUnlock()
+
 	var info struct {
 		Backend string  `json:"searchBackend"`
 		Indices []Index `json:"indices"`
 	}
 	if err := p.request(ctx, "GET", "/i", nil, &info); err != nil {
+		p.mu.Lock()
+		p.cachedIdx = nil
+		p.mu.Unlock()
 		return nil, err
 	}
 	if info.Backend != "sqlite" {
@@ -141,11 +228,26 @@ func (p *Provider) indexes(ctx context.Context) ([]Index, error) {
 		result = append(result, idx)
 	}
 	if len(result) == 0 {
+		p.mu.Lock()
+		p.cachedIdx = nil
+		p.mu.Unlock()
 		return nil, fmt.Errorf("没有可映射的索引；请配置 sist2-indexes.json 中的 logical_root")
 	}
+	p.mu.Lock()
+	p.cachedIdx = append([]Index(nil), result...)
+	p.cachedAt = time.Now()
+	p.mu.Unlock()
 	return result, nil
 }
 func (p *Provider) HealthCheck(ctx context.Context) plugin.ProviderHealth {
+	if p.mgr != nil && p.mgr.managed() {
+		p.mgr.webMu.Lock()
+		webErr := p.mgr.webErr
+		p.mgr.webMu.Unlock()
+		if webErr != "" {
+			return plugin.ProviderHealth{Message: webErr}
+		}
+	}
 	run, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
 	defer cancel()
 	idx, err := p.indexes(run)
@@ -268,6 +370,9 @@ func (p *Provider) Execute(ctx context.Context, cq *plugin.CompiledQuery, emit p
 			continue
 		}
 		sortField := map[string]string{"relevance": "score", "time": "mtime", "name": "name", "size": "size"}[cq.SortBy]
+		if sortField == "" || (sortField == "score" && q == "") {
+			sortField = "mtime"
+		}
 		req := map[string]any{"sort": sortField, "sortAsc": cq.SortOrder == "asc", "pageSize": 100, "indexIds": []int{idx.ID}, "highlight": true, "highlightContextSize": 40, "searchInPath": false}
 		if sortField == "score" {
 			req["sortAsc"] = cq.SortOrder != "asc"
@@ -287,14 +392,44 @@ func (p *Provider) Execute(ctx context.Context, cq *plugin.CompiledQuery, emit p
 				req["sizeMax"] = *v.Max
 			}
 		}
+		var dateMin, dateMax *int64
 		if f, ok := cq.Filters["date_range"]; ok {
 			v := f.Value.(filters.DateRangeValue)
 			if v.From != nil {
-				req["dateMin"] = v.From.Unix()
+				ts := v.From.Unix()
+				dateMin = &ts
 			}
 			if v.To != nil {
-				req["dateMax"] = v.To.Unix()
+				ts := v.To.Unix()
+				dateMax = &ts
 			}
+		}
+		if f, ok := cq.Filters["year"]; ok {
+			if set, ok := f.Value.(map[int]bool); ok && len(set) > 0 {
+				minY, maxY := 9999, 0
+				for y := range set {
+					if y < minY {
+						minY = y
+					}
+					if y > maxY {
+						maxY = y
+					}
+				}
+				yStart := time.Date(minY, 1, 1, 0, 0, 0, 0, time.Local).Unix()
+				yEnd := time.Date(maxY, 12, 31, 23, 59, 59, 0, time.Local).Unix()
+				if dateMin == nil || yStart > *dateMin {
+					dateMin = &yStart
+				}
+				if dateMax == nil || yEnd < *dateMax {
+					dateMax = &yEnd
+				}
+			}
+		}
+		if dateMin != nil {
+			req["dateMin"] = *dateMin
+		}
+		if dateMax != nil {
+			req["dateMax"] = *dateMax
 		}
 		accepted := 0
 		lastCursor := ""
@@ -409,7 +544,19 @@ func (p *Provider) convert(ctx context.Context, idx Index, roots []string, cq *p
 	if cq.MaxDepth > 0 && depth > cq.MaxDepth {
 		return plugin.SearchHit{}, false, nil
 	}
-	abs, _, _, err := p.mapper.Resolve(logical, true)
+	abs, _, _, err := p.mapper.Resolve(logical, false)
+	if err != nil {
+		return plugin.SearchHit{}, false, nil
+	}
+	c := &plugin.Candidate{Name: name, RelPath: logical, AbsPath: abs, Dir: path.Dir(logical), Ext: common.ExtFromName(name), Size: s.Size, Mtime: s.Mtime, Depth: depth}
+	// Evaluate StageCandidate filters against index metadata before incurring EvalSymlinks + os.Stat disk I/O.
+	if s.Mtime != 0 {
+		ok, err := common.MatchStage(ctx, cq, plugin.StageCandidate, c)
+		if !ok || err != nil {
+			return plugin.SearchHit{}, false, err
+		}
+	}
+	abs, _, _, err = p.mapper.Resolve(logical, true)
 	if err != nil {
 		return plugin.SearchHit{}, false, nil
 	}
@@ -417,22 +564,28 @@ func (p *Provider) convert(ctx context.Context, idx Index, roots []string, cq *p
 	if err != nil || !info.Mode().IsRegular() {
 		return plugin.SearchHit{}, false, nil
 	}
+	c.AbsPath = abs
 	if s.Mtime == 0 {
-		s.Mtime = info.ModTime().Unix()
-	}
-	c := &plugin.Candidate{Name: name, RelPath: logical, AbsPath: abs, Dir: path.Dir(logical), Ext: common.ExtFromName(name), Size: s.Size, Mtime: s.Mtime, Depth: depth}
-	ok, err := common.MatchStage(ctx, cq, plugin.StageCandidate, c)
-	if !ok || err != nil {
-		return plugin.SearchHit{}, false, err
+		c.Mtime = info.ModTime().Unix()
+		ok, err := common.MatchStage(ctx, cq, plugin.StageCandidate, c)
+		if !ok || err != nil {
+			return plugin.SearchHit{}, false, err
+		}
 	}
 	hit := common.HitFromCandidate(c, "sist2")
 	hit.SourceLabels = map[string]string{"sist2": "sist2 索引"}
 	hit.Score = 70
 	hit.Badges = []plugin.Badge{{Type: "source", Label: "已建索引"}}
 	hit.Metadata["index"] = idx.Name
-	if cq.SortBy == "relevance" && len(row.Sort) > 0 {
+	if cq.SortBy == "relevance" && len(row.Sort) > 0 && cq.Expr != nil && !cq.Expr.Empty() {
 		if rank, err := strconv.ParseFloat(row.Sort[0], 64); err == nil {
-			hit.Score = -rank
+			// SQLite FTS5 bm25() returns negative scores where more negative means better relevance.
+			// Normalize monotonically into [55, 95) so sist2 ranks fairly alongside filename/QuMagie in unified mode.
+			mag := -rank
+			if mag < 0 {
+				mag = 0
+			}
+			hit.Score = 55.0 + 40.0*(mag/(mag+5.0))
 		}
 	}
 	if raw, ok := row.Highlight["content"]; ok {
@@ -443,12 +596,82 @@ func (p *Provider) convert(ctx context.Context, idx Index, roots []string, cq *p
 				text = strings.Join(arr, " … ")
 			}
 		}
-		text = html.UnescapeString(markup.ReplaceAllString(text, ""))
-		if text != "" {
-			hit.Snippets = []query.Snippet{{Source: "sist2", Location: "索引正文 / OCR", Text: text, Highlights: cq.Expr.FindHighlightSpans(text)}}
+		clean, spans := extractSist2Highlight(text, cq.Expr)
+		if clean != "" {
+			hit.Snippets = []query.Snippet{{Source: "sist2", Location: "索引正文 / OCR", Text: clean, Highlights: spans}}
 		}
 	}
 	return hit, true, nil
 }
 
-var markup = regexp.MustCompile(`<[^>]*>`)
+// extractSist2Highlight converts sist2's <mark>...</mark> snippet markup into plain text + rune highlight spans
+// without stripping literal '<...>' text from code or documents.
+func extractSist2Highlight(raw string, expr *query.Expr) (string, [][2]int) {
+	if raw == "" {
+		return "", nil
+	}
+	var out strings.Builder
+	var spans [][2]int
+	runePos := 0
+	inMark := false
+	markStart := 0
+	i := 0
+	for i < len(raw) {
+		rest := raw[i:]
+		if len(rest) >= 6 && strings.EqualFold(rest[:6], "<mark>") {
+			if !inMark {
+				inMark = true
+				markStart = runePos
+			}
+			i += 6
+			continue
+		}
+		if len(rest) >= 7 && strings.EqualFold(rest[:7], "</mark>") {
+			if inMark {
+				if runePos > markStart {
+					spans = append(spans, [2]int{markStart, runePos})
+				}
+				inMark = false
+			}
+			i += 7
+			continue
+		}
+		nextOpen := indexFold(rest, "<mark>")
+		nextClose := indexFold(rest, "</mark>")
+		step := len(rest)
+		if nextOpen >= 0 && nextOpen < step {
+			step = nextOpen
+		}
+		if nextClose >= 0 && nextClose < step {
+			step = nextClose
+		}
+		if step == 0 {
+			step = 1
+		}
+		seg := html.UnescapeString(rest[:step])
+		out.WriteString(seg)
+		runePos += utf8.RuneCountInString(seg)
+		i += step
+	}
+	if inMark && runePos > markStart {
+		spans = append(spans, [2]int{markStart, runePos})
+	}
+	clean := out.String()
+	if len(spans) == 0 && expr != nil {
+		spans = expr.FindHighlightSpans(clean)
+	}
+	return clean, spans
+}
+
+func indexFold(s, needle string) int {
+	n := len(needle)
+	if n == 0 || len(s) < n {
+		return -1
+	}
+	for i := 0; i <= len(s)-n; i++ {
+		if strings.EqualFold(s[i:i+n], needle) {
+			return i
+		}
+	}
+	return -1
+}
